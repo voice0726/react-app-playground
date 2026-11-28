@@ -13,6 +13,8 @@ workflows:
         - 'actions/checkout@v7.0.1'
     '.github/workflows/dependabot-auto-merge.yml':
         - 'dependabot/fetch-metadata@v3.1.0'
+    '.github/workflows/pr-report.yml':
+        - 'actions/checkout@v7.0.1'
     '.github/workflows/pullfrog.yml':
         - 'actions/checkout@v7.0.1'
         - 'pullfrog/pullfrog@v0.1.146'
