@@ -38,9 +38,14 @@ module kanbanMove {
   var saves: Set[Save]
   var fetch: Fetch
 
-  // invalidateQueries の refetch が終わるか取り消されると mutateAsync が resolve し、finally が lock を外す
-  pure def settled(ss: Set[Save]): Set[Save] = ss.filter(s => s.phase != "refetching")
-  def releaseIfSettled(ss: Set[Save]): bool = if (ss.exists(s => s.phase == "refetching")) false else lock
+  // onSettled の invalidateQueries を待っている保存。refetching は成功、rollingBack は失敗の応答を受けた後
+  pure def waitingRefetch(s: Save): bool = s.phase == "refetching" or s.phase == "rollingBack"
+  // invalidateQueries の refetch が終わるか取り消されると mutateAsync が settle し、finally が lock を外す
+  pure def settled(ss: Set[Save]): Set[Save] = ss.filter(s => not(waitingRefetch(s)))
+  def releaseIfSettled(ss: Set[Save]): bool = if (ss.exists(s => waitingRefetch(s))) false else lock
+  // catch の巻き戻し: query data にあるそのタスクの列へ戻す
+  pure def rollBack(b: Board, c: Board, ss: Set[Save]): Board =
+    ss.fold(b, (acc, s) => if (s.phase == "rollingBack") acc.set(s.task, c.get(s.task)) else acc)
 
   action init = all {
     server' = INIT, cache' = INIT, board' = INIT,
@@ -70,8 +75,8 @@ module kanbanMove {
     server' = server, cache' = cache, loadError' = loadError, board' = board, lock' = lock, fetch' = fetch,
   }
 
-  // useUpdateTaskStatus の onSuccess: invalidateQueries は実行中の取得を取り消して取り直す。
-  // 取り消された取得を待っていた別の保存は、その時点で resolve する
+  // useUpdateTaskStatus の onSettled（成功時）: invalidateQueries は実行中の取得を取り消して取り直す。
+  // 取り消された取得を待っていた別の保存は、その時点で settle する
   action responseOk(s: Save): bool = all {
     s.phase == "applied",
     saves' = settled(saves.exclude(Set(s))).union(Set({ ...s, phase: "refetching" })),
@@ -79,13 +84,13 @@ module kanbanMove {
     server' = server, cache' = cache, loadError' = loadError, board' = board, lock' = lock,
   }
 
-  // mutateAsync が reject: catch で moveTask(taskId, task.status)、finally で lock を外す
+  // useUpdateTaskStatus の onSettled（失敗時）: 成功時と同じく取り直す。mutateAsync の reject は
+  // この取得の終わりを待つので、catch の巻き戻しは fetchResolve / fetchFail の一歩で起きる
   action responseError(s: Save): bool = all {
     s.phase == "rejected" or (LOST_RESPONSE and s.phase == "applied"),
-    board' = board.set(s.task, s.from),
-    lock' = false,
-    saves' = saves.exclude(Set(s)),
-    server' = server, cache' = cache, loadError' = loadError, fetch' = fetch,
+    saves' = settled(saves.exclude(Set(s))).union(Set({ ...s, phase: "rollingBack" })),
+    fetch' = { state: "sent", snap: fetch.snap },
+    server' = server, cache' = cache, loadError' = loadError, board' = board, lock' = lock,
   }
 
   // フォーカス・再マウント時の refetch。実行中の取得があればそれを共有する（cancelRefetch: false）
@@ -101,11 +106,11 @@ module kanbanMove {
     server' = server, cache' = cache, loadError' = loadError, board' = board, lock' = lock, saves' = saves,
   }
 
-  // useEffect -> setTasks(data)
+  // useEffect -> setTasks(data)。catch の巻き戻しも新しい query data を読むので、両者の順序によらず同じ結果になる
   action fetchResolve: bool = all {
     fetch.state == "read",
-    if (fetch.snap != cache) all { cache' = fetch.snap, board' = fetch.snap }
-    else all { cache' = cache, board' = board },
+    cache' = fetch.snap,
+    board' = rollBack(if (fetch.snap != cache) fetch.snap else board, fetch.snap, saves),
     loadError' = false,
     fetch' = IDLE,
     saves' = settled(saves),
@@ -121,7 +126,8 @@ module kanbanMove {
     fetch' = IDLE,
     saves' = settled(saves),
     lock' = releaseIfSettled(saves),
-    server' = server, cache' = cache, board' = board,
+    board' = rollBack(board, cache, saves),
+    server' = server, cache' = cache,
   }
 
   action step = any {

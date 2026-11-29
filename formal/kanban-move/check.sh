@@ -34,8 +34,10 @@ expectations=(
   "reliable|quiescentBoardMatchesServer|pass"
   "reliable|unlockedBoardMatchesServer|pass"
   "lockCheck|atMostOneSave|pass"
-  "fetchFailures|quiescentBoardMatchesServer|violated"
-  "lostResponse|unlockedBoardMatchesServer|violated"
+  "lockCheck|quiescentBoardMatchesServer|pass"
+  "lockCheck|unlockedBoardMatchesServer|pass"
+  "fetchFailures|quiescentBoardMatchesServer|pass"
+  "lostResponse|unlockedBoardMatchesServer|pass"
 )
 status=0
 for entry in "${expectations[@]}"; do

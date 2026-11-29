@@ -21,14 +21,14 @@ description: タスクボードの状態移動の保存（KanbanBoard の handle
 formal/kanban-move/check.sh
 ```
 
-構成と性質の組 6 つを期待値と照合し、全部 `ok` なら exit 0 を返す。Quint は `pnpm dlx` で 0.33.1 に固定して取得する。初回は Quint が Apalache の配布物と Rust の評価器を `~/.quint/` に取得する。TLC 用の Java は `mise exec` で Temurin 21 を使い、グローバルの mise 設定は変えない。
+構成と性質の組 8 つを期待値と照合し、全部 `ok` なら exit 0 を返す。Quint は `pnpm dlx` で 0.33.1 に固定して取得する。初回は Quint が Apalache の配布物と Rust の評価器を `~/.quint/` に取得する。TLC 用の Java は `mise exec` で Temurin 21 を使い、グローバルの mise 設定は変えない。
 
 | 構成（Quint の module） | 前提 | 期待値 |
 | --- | --- | --- |
 | `reliable` | 一覧の取得は失敗せず、応答はサーバーで起きたことを伝える | 3 性質とも成り立つ |
-| `lockCheck` | 取得失敗と応答の喪失を両方許す | `atMostOneSave` が成り立つ |
-| `fetchFailures` | 取得失敗を許す | 既知の指摘 F1 で `quiescentBoardMatchesServer` が違反する |
-| `lostResponse` | 応答の喪失を許す | 既知の指摘 F2 で `unlockedBoardMatchesServer` が違反する |
+| `lockCheck` | 取得失敗と応答の喪失を両方許す | 3 性質とも成り立つ |
+| `fetchFailures` | 取得失敗を許す | `quiescentBoardMatchesServer` が成り立つ（直した指摘 F1） |
+| `lostResponse` | 応答の喪失を許す | `unlockedBoardMatchesServer` が成り立つ（直した指摘 F2） |
 
 `verify` は実行のたびに、Apalache が同梱する protobuf についての脆弱性警告を出す。検査の結果には関係しない。警告は消さずに残している。
 
@@ -41,9 +41,11 @@ pstack の `/statechart` は Quint に対応していない。`quint compile --t
 
 報告では、反例を利用者の操作と通信の出来事の手順に直して書く。各一歩の名前とコードの対応は、下の「変更が対象に触れるかの判断」の表にある。
 
-## 既知の指摘
+## 直した指摘
 
-**F1: 失敗時の巻き戻しが、保存中に届いた新しい値を上書きする。** `handleStatusChange` は移動前の `task.status` を控え、PATCH が失敗するとその値へ戻す。反例の手順は次のとおり。
+次の 2 件は形式検査で見つかり、直した。期待値を `violated` に戻すと、修正前のモデルでの反例を再現できる。
+
+**F1: 失敗時の巻き戻しが、保存中に届いた新しい値を上書きする。** 修正前の `handleStatusChange` は移動前の `task.status` を控え、PATCH が失敗するとその値へ戻していた。反例の手順は次のとおり。
 
 1. 一覧の再取得が失敗し、画面に古い列が残る（警告「タスクを読み込めませんでした。」は出ている）
 2. 利用者がそのタスクを移す。コードは画面上の古い列を `task.status` として控える
@@ -52,9 +54,9 @@ pstack の `/statechart` は Quint に対応していない。`quint compile --t
 
 モデルは書き手が 1 人だけと仮定している。他の利用者が同じタスクを動かす環境では、手順 1 の「画面が古い」状態は取得失敗が無くても起きると考えられる。この点はモデルでは検査していない仮説である。
 
-**F2: サーバーで保存できた後に応答が失敗として届くと、画面だけが元に戻る。** タイムアウトや通信断で起きる。`onSuccess` を通らないので一覧は取り直されない。「元の状態に戻しました」と出たまま、サーバーは移動後の列になっている。
+**F2: サーバーで保存できた後に応答が失敗として届くと、画面だけが元に戻る。** タイムアウトや通信断で起きる。修正前は一覧の取り直しが `onSuccess` にあり、失敗の応答では一覧を取り直さなかった。「元の状態に戻しました」と出たまま、サーバーは移動後の列になっていた。
 
-どちらも product code はまだ変えていない。`onError` で一覧を invalidate するだけでは F1 は直らない。巻き戻しは `catch` で走り、`mutateAsync` の reject は `onError` の完了を待つ。そのため、再取得で正しくなったボードを巻き戻しがまた上書きする。直したら、`check.sh` の `expectations` で対応する組の期待値を `pass` に変える。
+修正では、`useUpdateTaskStatus` の取り直しを `onSettled` に移して失敗時も一覧を取り直す。`catch` の巻き戻しは、控えた `task.status` ではなく取り直した query data の列へ戻す。`onError` で invalidate するだけでは F1 は直らない。`mutateAsync` の reject は取り直しの完了を待ってから `catch` に来るので、控えた古い列で戻すと、取り直しで正しくなったボードを上書きする。警告の文言は「サーバーの最新の状態を表示しています。」に変えた。F2 では移動後の列が表示されるので、「元の状態に戻しました」は事実と違うためである。
 
 ## 変更が対象に触れるかの判断
 
@@ -65,7 +67,7 @@ pstack の `/statechart` は Quint に対応していない。`quint compile --t
 | `apps/web/src/features/tasks/components/KanbanBoard.tsx` | `handleStatusChange`・`handleDragEnd`・`statusChangeLock` | `move`・`responseError`・`lock` |
 | `apps/web/src/features/tasks/components/TaskCard.tsx` | `TaskStatusSelect` の `onChange` | `move` |
 | `apps/web/src/features/tasks/stores/kanban.store.ts` | `moveTask`・`setTasks` | `board` の更新 |
-| `apps/web/src/features/tasks/api/mutations.ts` | `useUpdateTaskStatus` の `onSuccess` | `responseOk` |
+| `apps/web/src/features/tasks/api/mutations.ts` | `useUpdateTaskStatus` の `onSettled` | `responseOk`・`responseError` |
 | `apps/web/src/features/tasks/api/queries.ts` | `useTasks` | `fetch`・`cache` |
 | `apps/web/src/routes/_authenticated/tasks/route.tsx` | `useEffect` の `setTasks`・`isError` の警告 | `fetchResolve`・`loadError` |
 | `apps/web/src/lib/queryClient.ts` | `retry`・`staleTime` | `fetchFail`・`backgroundFetch` |

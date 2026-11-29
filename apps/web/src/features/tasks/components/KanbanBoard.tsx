@@ -11,9 +11,11 @@ import {
   useSensor,
   useSensors,
 } from '@dnd-kit/core'
+import { useQueryClient } from '@tanstack/react-query'
 import { useMemo, useRef, useState } from 'react'
 
 import { useCreateTask, useUpdateTaskStatus } from '@/features/tasks/api/mutations'
+import { taskKeys } from '@/features/tasks/api/queries'
 import { KanbanColumn } from '@/features/tasks/components/KanbanColumn'
 import { TaskCard } from '@/features/tasks/components/TaskCard'
 import { TaskForm } from '@/features/tasks/components/TaskForm'
@@ -46,7 +48,8 @@ function getTaskStatus(tasks: Task[], id: UniqueIdentifier): TaskStatus | null {
 }
 
 export function KanbanBoard() {
-  const { canEdit } = useOrganization()
+  const { canEdit, organization } = useOrganization()
+  const queryClient = useQueryClient()
   const tasks = useKanbanStore((state) => state.tasks)
   const activeTaskId = useKanbanStore((state) => state.activeTaskId)
   const setActiveTaskId = useKanbanStore((state) => state.setActiveTaskId)
@@ -98,7 +101,11 @@ export function KanbanBoard() {
     try {
       await updateTaskStatus.mutateAsync({ id: taskId, status: nextStatus })
     } catch {
-      moveTask(taskId, task.status)
+      // 移動前に控えた列は保存中の再取得より古いことがあるので、取り直した一覧の列へ戻す
+      const latest = queryClient
+        .getQueryData<Task[]>(taskKeys.list(organization.id))
+        ?.find((item) => item.id === taskId)
+      moveTask(taskId, latest?.status ?? task.status)
     } finally {
       statusChangeLock.current = false
     }
@@ -131,7 +138,7 @@ export function KanbanBoard() {
     <Stack gap="md">
       {updateTaskStatus.isError ? (
         <Alert color="red" variant="light" role="alert">
-          タスクの状態を保存できませんでした。元の状態に戻しました。
+          タスクの状態を保存できませんでした。サーバーの最新の状態を表示しています。
         </Alert>
       ) : null}
       <DndContext

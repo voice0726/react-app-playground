@@ -3,8 +3,10 @@ import { MantineProvider } from '@mantine/core'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { delay, HttpResponse, http } from 'msw'
+import { useEffect } from 'react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+import { useTasks } from '@/features/tasks/api/queries'
 import { useKanbanStore } from '@/features/tasks/stores/kanban.store'
 import { KanbanBoard } from '@/features/tasks/components/KanbanBoard'
 import type { Task, TaskStatus } from '@/features/tasks/types'
@@ -15,17 +17,43 @@ const tasks: Task[] = [
   { id: 'task-b', title: 'Task B', description: 'Second task', status: 'TODO', createdAt: '2026-01-02' },
 ]
 
-function renderBoard() {
+function renderBoard(board = <KanbanBoard />) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
-  return render(
+  const view = render(
     <QueryClientProvider client={queryClient}><TestOrganization>
       <MantineProvider>
-        <KanbanBoard />
+        {board}
       </MantineProvider>
     </TestOrganization></QueryClientProvider>,
   )
+  return { ...view, queryClient }
+}
+
+// tasks route と同じく、一覧の query data をボードへ写す
+function SyncedBoard() {
+  const tasksQuery = useTasks()
+  const setTasks = useKanbanStore((state) => state.setTasks)
+  useEffect(() => {
+    if (tasksQuery.data !== undefined) setTasks(tasksQuery.data)
+  }, [setTasks, tasksQuery.data])
+  return tasksQuery.data === undefined ? null : <KanbanBoard />
+}
+
+function serverTasks(initial: Task[]) {
+  const current = structuredClone(initial)
+  return {
+    get: () => current,
+    set: (id: string, status: TaskStatus) => {
+      const task = current.find((item) => item.id === id)
+      if (task !== undefined) task.status = status
+    },
+  }
+}
+
+function boardStatus(id: string) {
+  return useKanbanStore.getState().tasks.find((task) => task.id === id)?.status
 }
 
 Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: () => undefined })
@@ -84,6 +112,51 @@ describe('KanbanBoard', () => {
     await chooseStatus('Task A', 'DONE')
     await waitFor(() => expect(useKanbanStore.getState().tasks[0]?.status).toBe('DONE'))
     expect(requestCount).toBe(2)
+  })
+
+  it('rolls a failed move back to the list refetched during the save, not the column seen before it', async () => {
+    const backend = serverTasks(tasks)
+    let patchStarted = false
+    server.use(
+      http.get('*/api/tasks', () => HttpResponse.json(backend.get())),
+      http.patch('*/api/tasks/:id', async () => {
+        patchStarted = true
+        await delay(100)
+        return new HttpResponse(null, { status: 500 })
+      }),
+    )
+    const { queryClient } = renderBoard(<SyncedBoard />)
+    await screen.findByRole('combobox', { name: 'Task A を移動' })
+
+    // 画面が TODO を表示している間に、サーバー側では DONE になっている
+    backend.set('task-a', 'DONE')
+    await chooseStatus('Task A', 'IN_PROGRESS')
+    await waitFor(() => expect(patchStarted).toBe(true))
+    await queryClient.refetchQueries({ queryKey: ['tasks'] })
+
+    expect((await screen.findByRole('alert')).textContent).toContain('タスクの状態を保存できませんでした')
+    await waitFor(() => expect(boardStatus('task-a')).toBe('DONE'))
+    expect(screen.getByRole('combobox', { name: 'Task A を移動' }).hasAttribute('disabled')).toBe(false)
+  })
+
+  it('shows the saved column when the server applied the move but the response failed', async () => {
+    const backend = serverTasks(tasks)
+    server.use(
+      http.get('*/api/tasks', () => HttpResponse.json(backend.get())),
+      http.patch('*/api/tasks/:id', async ({ params, request }) => {
+        const body = await request.json() as { status: TaskStatus }
+        backend.set(String(params.id), body.status)
+        return new HttpResponse(null, { status: 504 })
+      }),
+    )
+    renderBoard(<SyncedBoard />)
+    await screen.findByRole('combobox', { name: 'Task A を移動' })
+
+    await chooseStatus('Task A', 'IN_PROGRESS')
+
+    expect((await screen.findByRole('alert')).textContent).toContain('サーバーの最新の状態を表示しています')
+    await waitFor(() => expect(boardStatus('task-a')).toBe('IN_PROGRESS'))
+    expect(backend.get().find((task) => task.id === 'task-a')?.status).toBe('IN_PROGRESS')
   })
 
   it('saves a status selected through the keyboard-accessible native control', async () => {
