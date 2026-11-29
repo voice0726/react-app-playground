@@ -14,6 +14,9 @@ const WORKFLOWS = new Map([
 ]);
 const PR_EVENTS = new Set(['pull_request', 'pull_request_target', 'pull_request_review']);
 const LOG_LINES = 40;
+// 失敗 job が数件あっても、表・artifact・Decisions の判定を本文の上限内に残すための予算
+const LOG_LINE_CHARS = 500;
+const LOG_CHARS = 6000;
 const SUMMARY_LIMIT = 3000;
 // コメント本文の上限は 65536 文字
 const BODY_LIMIT = 60_000;
@@ -94,7 +97,11 @@ export function extractLogTail(text, limit = LOG_LINES) {
   // 失敗した step の出力は最後の ##[error] で終わる。その後ろは後片付けの step なので切り捨てる
   let end = lines.findLastIndex((line) => line.startsWith('error: '));
   if (end === -1) end = lines.findLastIndex((line) => line.trim() !== '');
-  return lines.slice(Math.max(0, end - limit + 1), end + 1).join('\n');
+  const tail = lines
+    .slice(Math.max(0, end - limit + 1), end + 1)
+    .map((line) => truncate(line, LOG_LINE_CHARS))
+    .join('\n');
+  return tail.length <= LOG_CHARS ? tail : `…${tail.slice(-LOG_CHARS)}`;
 }
 
 function fenced(text) {

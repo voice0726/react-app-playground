@@ -73,6 +73,22 @@ test('extractLogTail は時刻と制御文字を除き、最後の error まで�
   assert.equal(extractLogTail('a\nb\nc\n', 2), 'b\nc');
 });
 
+test('extractLogTail は長い行と長いログを切り詰め、失敗が重なっても後続の節を本文に残す', () => {
+  const tail = extractLogTail(`${'x'.repeat(61_000)}\n${'y'.repeat(400)}\n`.repeat(40));
+  assert.ok(tail.length <= 6001);
+  assert.ok(tail.split('\n').every((line) => line.length <= 501));
+
+  const failed = (id) => job({ id, name: `job${id}`, conclusion: 'failure', logTail: tail });
+  const body = buildReport({
+    headSha: SHA,
+    runs: [{ run: { id: 10, path: CI, html_url: 'u' }, jobs: [1, 2, 3, 4].map(failed), artifacts: [{ id: 9, name: 'report' }] }],
+    decisions: [{ name: 'decision/deps-risk', output: { title: '判定', summary: 'z'.repeat(5000) } }],
+  });
+  assert.ok(body.length < 60_000);
+  assert.ok(body.trimEnd().endsWith('</details>'));
+  assert.match(body, /保存されたレポート/);
+});
+
 test('buildReport は成否の表、失敗ログ、artifact、Decisions の判定を載せる', () => {
   const body = buildReport({
     headSha: SHA,
