@@ -41,6 +41,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: node .github/scripts/test-dependabot-auto-merge.mjs
+      - run: node --test .github/scripts/pr-report/report.test.mjs
       - run: pnpm lint
       - run: pnpm build
       - run: pnpm typecheck
