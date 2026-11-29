@@ -119,7 +119,21 @@ function cell(text) {
   return text.replaceAll('|', '\\|').replaceAll('\n', ' ');
 }
 
+// 本文が上限に収まるまでログの予算を半分にして組み立て直す。予算が尽きたらログを省き、
+// それでも収まらなければ失敗 job ごとの節を省いて、表・artifact・Decisions の判定を残す
 export function buildReport({ headSha, runs, decisions }) {
+  const failedCount = runs.flatMap(({ jobs }) => jobs).filter((job) => job.conclusion === 'failure').length;
+  let logBudget = Math.floor(LOG_TOTAL_CHARS / Math.max(1, failedCount));
+  let body = renderReport({ headSha, runs, decisions, logBudget });
+  while (body.length > BODY_LIMIT && logBudget !== null) {
+    if (logBudget === 0) logBudget = null;
+    else logBudget = logBudget < 200 ? 0 : Math.floor(logBudget / 2);
+    body = renderReport({ headSha, runs, decisions, logBudget });
+  }
+  return body.length <= BODY_LIMIT ? body : `${body.slice(0, BODY_LIMIT - 1)}…`;
+}
+
+function renderReport({ headSha, runs, decisions, logBudget }) {
   const lines = [MARKER, '### CI の結果', '', `対象コミット: \`${headSha.slice(0, 7)}\`。push のたびにこのコメントを上書きします。`, ''];
 
   const rows = runs.flatMap(({ run, jobs }) => jobs.map((job) => ({ run, job })));
@@ -132,16 +146,19 @@ export function buildReport({ headSha, runs, decisions }) {
     }
   }
 
-  const failedCount = rows.filter(({ job }) => job.conclusion === 'failure').length;
-  const logBudget = Math.floor(LOG_TOTAL_CHARS / Math.max(1, failedCount));
+  if (logBudget === null) {
+    lines.push('', '失敗した job が多く本文に収まらないため、job ごとの詳細を省きました。表のリンクから各 job のログを開いてください。');
+  }
 
   for (const { run, jobs, artifacts } of runs) {
-    for (const job of jobs.filter((item) => item.conclusion === 'failure')) {
+    for (const job of logBudget === null ? [] : jobs.filter((item) => item.conclusion === 'failure')) {
       const steps = (job.steps ?? []).filter((step) => step.conclusion === 'failure').map((step) => `\`${step.name}\``);
       lines.push('', `#### ❌ ${WORKFLOWS.get(run.path)} / ${job.name}`, '');
       if (steps.length > 0) lines.push(`失敗した step: ${steps.join('、')}`, '');
       if (job.logTail === null) {
         lines.push(`ログを取得できませんでした。[job のログ](${job.html_url})を開いてください。`);
+      } else if (logBudget === 0) {
+        lines.push(`失敗した job が多く本文に収まらないため、ログを省きました。[job のログ](${job.html_url})を開いてください。`);
       } else {
         lines.push('<details open><summary>ログ末尾</summary>', '', fenced(keepEnd(job.logTail, logBudget)), '', '</details>');
       }
@@ -168,7 +185,7 @@ export function buildReport({ headSha, runs, decisions }) {
     }
   }
 
-  return truncate(lines.join('\n'), BODY_LIMIT);
+  return lines.join('\n');
 }
 
 export async function findPullRequest(github, trigger) {

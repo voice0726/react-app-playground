@@ -102,6 +102,30 @@ test('buildReport は失敗 job が多くてもログの合計を予算内に収
   assert.match(body, /decision\/deps-risk/);
 });
 
+test('buildReport は見出しや step 名を含めて上限を超えるとき、ログや job ごとの節を省いてでも後続の節を残す', () => {
+  const failed = (id) =>
+    job({
+      id,
+      name: `job${id}`.padEnd(200, 'n'),
+      conclusion: 'failure',
+      steps: [{ name: 's'.repeat(300), conclusion: 'failure' }],
+      logTail: 'x'.repeat(6000),
+    });
+  const build = (count) => buildReport({
+    headSha: SHA,
+    runs: [{ run: { id: 10, path: CI, html_url: 'u' }, jobs: Array.from({ length: count }, (_, i) => failed(i + 1)), artifacts: [{ id: 9, name: 'report' }] }],
+    decisions: [{ name: 'decision/deps-risk', output: { title: '判定', summary: 'z'.repeat(3000) } }],
+  });
+  for (const [count, omitted] of [[60, /ログを省きました|…x/], [120, /job ごとの詳細を省きました/]]) {
+    const body = build(count);
+    assert.ok(body.length <= 60_000, `${count}: ${body.length}`);
+    assert.ok(body.trimEnd().endsWith('</details>'));
+    assert.match(body, /保存されたレポート/);
+    assert.match(body, /decision\/deps-risk/);
+    assert.match(body, omitted);
+  }
+});
+
 test('buildReport は成否の表、失敗ログ、artifact、Decisions の判定を載せる', () => {
   const body = buildReport({
     headSha: SHA,
