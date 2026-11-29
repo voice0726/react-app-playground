@@ -14,6 +14,9 @@ description: タスクボードの状態移動の保存（KanbanBoard の handle
 | `atMostOneSave` | 移動の保存中は、次の移動を受け付けない | 保存が交差し、後から届いた応答が別の移動の結果で画面を上書きする |
 | `quiescentBoardMatchesServer` | 保存も取得も終わり読み込みエラーも出ていないとき、ボードの列はサーバーの状態と一致する | 利用者は保存されていない列を正しいと信じる |
 | `unlockedBoardMatchesServer` | 保存が終わってロックが外れた時点でも同じ。失敗時の「元の状態に戻しました」が事実である | 警告の文言が事実と違い、利用者が操作をやり直して二重に変更する |
+| `savingBoardShowsTarget` | 保存の応答が届くまで、移したタスクは移動先の列に表示され続ける | 保存中にカードが元の列へ戻り、利用者は移動が取り消されたと誤解してやり直す |
+
+「画面への反映」は、route の `useEffect` が query data で store を置き換えることを指す。最初の 2 つの性質は、反映が終わった状態だけを見る。
 
 ## 実行
 
@@ -21,12 +24,12 @@ description: タスクボードの状態移動の保存（KanbanBoard の handle
 formal/kanban-move/check.sh
 ```
 
-構成と性質の組 8 つを期待値と照合し、全部 `ok` なら exit 0 を返す。Quint は `pnpm dlx` で 0.33.1 に固定して取得する。初回は Quint が Apalache の配布物と Rust の評価器を `~/.quint/` に取得する。TLC 用の Java は `mise exec` で Temurin 21 を使い、グローバルの mise 設定は変えない。
+構成と性質の組 10 個を期待値と照合し、全部 `ok` なら exit 0 を返す。Quint は `pnpm dlx` で 0.33.1 に固定して取得する。初回は Quint が Apalache の配布物と Rust の評価器を `~/.quint/` に取得する。TLC 用の Java は `mise exec` で Temurin 21 を使い、グローバルの mise 設定は変えない。
 
 | 構成（Quint の module） | 前提 | 期待値 |
 | --- | --- | --- |
-| `reliable` | 一覧の取得は失敗せず、応答はサーバーで起きたことを伝える | 3 性質とも成り立つ |
-| `lockCheck` | 取得失敗と応答の喪失を両方許す | 3 性質とも成り立つ |
+| `reliable` | 一覧の取得は失敗せず、応答はサーバーで起きたことを伝える | 4 性質とも成り立つ（直した指摘 F3） |
+| `lockCheck` | 取得失敗と応答の喪失を両方許す | 4 性質とも成り立つ |
 | `fetchFailures` | 取得失敗を許す | `quiescentBoardMatchesServer` が成り立つ（直した指摘 F1） |
 | `lostResponse` | 応答の喪失を許す | `unlockedBoardMatchesServer` が成り立つ（直した指摘 F2） |
 
@@ -43,7 +46,7 @@ pstack の `/statechart` は Quint に対応していない。`quint compile --t
 
 ## 直した指摘
 
-次の 2 件は形式検査で見つかり、直した。期待値を `violated` に戻すと、修正前のモデルでの反例を再現できる。
+次の 3 件は形式検査で見つかり、直した。期待値を `violated` に戻しても、今のモデルでは反例は出ない。修正前の反例を読むには、修正前の commit のモデルで検査する。
 
 **F1: 失敗時の巻き戻しが、保存中に届いた新しい値を上書きする。** 修正前の `handleStatusChange` は移動前の `task.status` を控え、PATCH が失敗するとその値へ戻していた。反例の手順は次のとおり。
 
@@ -56,7 +59,20 @@ pstack の `/statechart` は Quint に対応していない。`quint compile --t
 
 **F2: サーバーで保存できた後に応答が失敗として届くと、画面だけが元に戻る。** タイムアウトや通信断で起きる。修正前は一覧の取り直しが `onSuccess` にあり、失敗の応答では一覧を取り直さなかった。「元の状態に戻しました」と出たまま、サーバーは移動後の列になっていた。
 
-修正では、`useUpdateTaskStatus` の取り直しを `onSettled` に移して失敗時も一覧を取り直す。`catch` の巻き戻しは、控えた `task.status` ではなく取り直した query data の列へ戻す。`onError` で invalidate するだけでは F1 は直らない。`mutateAsync` の reject は取り直しの完了を待ってから `catch` に来るので、控えた古い列で戻すと、取り直しで正しくなったボードを上書きする。警告の文言は「サーバーの最新の状態を表示しています。」に変えた。F2 では移動後の列が表示されるので、「元の状態に戻しました」は事実と違うためである。
+**F3: ロックが外れてから画面への反映が走るまでの間に移動すると、古い反映がその移動を上書きする。** `mutateAsync` は query data の更新で resolve し、`finally` がロックを外す。`setTasks` を呼ぶ `useEffect` はその後の描画で走る。修正前の反例は 2 つあった。
+
+- `savingBoardShowsTarget`（8 状態）: 1 回目の保存が終わってロックが外れる。反映の前に 2 回目の移動をする。続いて走った 1 回目の反映が、2 回目の楽観的な移動を消す。表示は 2 回目の保存の後の再取得で正しくなる
+- `quiescentBoardMatchesServer`・`unlockedBoardMatchesServer`（16 状態）: 同じ隙にもう一度移動し、その保存が失敗する。巻き戻しが、反映前の古い列を控えていたため、反映で正しくなったボードを古い列で上書きする。F1 と同じ根本原因が、取得の失敗なしに起きる
+
+利用者の操作がこの隙に入る必要がある。TanStack Query は購読者への通知を後のタスクで行う。そのため隙は数ミリ秒あると考えられるが、実機での幅は確かめていない仮説である。
+
+修正は次の 3 点である。
+
+- `useUpdateTaskStatus` の一覧の取り直しを `onSettled` に移し、失敗の応答でも取り直す（F2）
+- 失敗時は、控えた `task.status` ではなく、取り直した query data にあるそのタスクの列へ戻す（F1、F3 の 16 状態の反例）
+- 保存中の移動を store の `pendingMove` に控え、`setTasks` はそれを query data の上に重ねて反映する。`finishMove` で外す（F3 の 8 状態の反例）
+
+`onError` で一覧を invalidate するだけでは F1 は直らない。`mutateAsync` の reject は取り直しの完了を待ってから `catch` に来るので、控えた古い列で戻すと、取り直しで正しくなったボードを上書きする。警告の文言は「サーバーの最新の状態を表示しています。」に変えた。F2 では移動後の列が表示されるので、「元の状態に戻しました」は事実と違うためである。
 
 ## 変更が対象に触れるかの判断
 
@@ -66,10 +82,10 @@ pstack の `/statechart` は Quint に対応していない。`quint compile --t
 | --- | --- | --- |
 | `apps/web/src/features/tasks/components/KanbanBoard.tsx` | `handleStatusChange`・`handleDragEnd`・`statusChangeLock` | `move`・`responseError`・`lock` |
 | `apps/web/src/features/tasks/components/TaskCard.tsx` | `TaskStatusSelect` の `onChange` | `move` |
-| `apps/web/src/features/tasks/stores/kanban.store.ts` | `moveTask`・`setTasks` | `board` の更新 |
+| `apps/web/src/features/tasks/stores/kanban.store.ts` | `startMove`・`finishMove`・`setTasks`（`pendingMove` を重ねる） | `move`・`rollBack`・`overlay` |
 | `apps/web/src/features/tasks/api/mutations.ts` | `useUpdateTaskStatus` の `onSettled` | `responseOk`・`responseError` |
 | `apps/web/src/features/tasks/api/queries.ts` | `useTasks` | `fetch`・`cache` |
-| `apps/web/src/routes/_authenticated/tasks/route.tsx` | `useEffect` の `setTasks`・`isError` の警告 | `fetchResolve`・`loadError` |
+| `apps/web/src/routes/_authenticated/tasks/route.tsx` | `useEffect` の `setTasks`・`isError` の警告 | `syncBoard`・`effectPending`・`loadError` |
 | `apps/web/src/lib/queryClient.ts` | `retry`・`staleTime` | `fetchFail`・`backgroundFetch` |
 | `pnpm-lock.yaml` | `@tanstack/query-core` の版（5.108.1 で確認） | `invalidateQueries` の取り消し、`mutateAsync` が `onSuccess` を待つこと、structural sharing |
 
@@ -85,12 +101,13 @@ pstack の `/statechart` は Quint に対応していない。`quint compile --t
 
 ## 範囲と仮定
 
-- タスク 2 件・状態 3 種の全状態を検査する。2026-11-29 に、TLA+ で書いた同じモデルで、`reliable` と `lockCheck` に当たる構成がタスク 3 件でも通ることを確かめた
+- タスク 2 件・状態 3 種の全状態を検査する。タスク 3 件での検査は、画面への反映を分ける前の TLA+ のモデルで `reliable` と `lockCheck` に当たる構成について行っただけで、今のモデルでは行っていない
 - 書き手はこの画面 1 つだけ。他の利用者の同時編集はモデルに無い
-- `useEffect` による `setTasks` は、取得の完了と同じ一歩として扱う。完了と effect の間に利用者の操作が入る順序は検査していない
+- タスクは status だけを持つ。`setTasks` は query data の参照が変わると、status 以外の項目だけが変わった取得でも store を置き換え、保存中の楽観的な移動を一時的に戻す。書き手が 1 人なら、status 以外が変わるのは保存中にタスクを作成した場合に限られる。タスク作成はモデルに無いので、この経路は検査していない
+- ロックは `KanbanBoard` のインスタンスごとの `useRef` である。保存中に画面を離れて戻ると、新しいインスタンスのロックは外れた状態で始まり、古い PATCH が終わる前に次の移動を送れる。モデルは 1 回のマウントの間だけを扱うので、`atMostOneSave` はマウントをまたぐと保証しない。この重なりが実害を生むかは確かめていない仮説である
 - 保存中に選択欄とグリップを無効にする UI（`isStatusChangePending`）はモデルに無い。ロックは handler の `statusChangeLock` だけで成り立つことを確かめている
 - ダッシュボードの invalidate、タスク作成フォームはモデルに無い
 
 ## 同期した commit
 
-`ca84d52`（2026-11-29、F1・F2 の修正）。上の表のファイルについて、この commit でモデルとの対応を確かめた。表のファイルがこの commit より後に変わっていたら、`git log ca84d52..HEAD -- <表のファイル>` で差分を読み、モデルを見直す。見直してから、この行の commit を進める。
+`cae6c0d`（2026-11-29）。上の表のファイルについて、この commit でモデルとの対応を確かめた。表のファイルがこの commit より後に変わっていたら、`git log cae6c0d..HEAD -- <表のファイル>` で差分を読み、モデルを見直す。見直してから、この行の commit を進める。

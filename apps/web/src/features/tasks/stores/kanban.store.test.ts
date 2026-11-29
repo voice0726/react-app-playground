@@ -25,7 +25,37 @@ describe('kanban store', () => {
     useKanbanStore.setState({
       tasks: [],
       activeTaskId: null,
+      pendingMove: null,
     })
+  })
+
+  it('keeps a move being saved when an older list is applied', () => {
+    useKanbanStore.getState().setTasks(tasks)
+    useKanbanStore.getState().startMove('task-a', 'IN_PROGRESS')
+    useKanbanStore.getState().setTasks([{ ...taskA, title: 'Renamed' }, { ...taskB, status: 'TODO' }])
+
+    expect(useKanbanStore.getState().tasks.map((task) => [task.title, task.status])).toEqual([
+      ['Renamed', 'IN_PROGRESS'],
+      ['Task B', 'TODO'],
+    ])
+  })
+
+  it('applies lists as they are once the move has finished', () => {
+    useKanbanStore.getState().setTasks(tasks)
+    useKanbanStore.getState().startMove('task-a', 'IN_PROGRESS')
+    useKanbanStore.getState().finishMove()
+    useKanbanStore.getState().setTasks(tasks)
+
+    expect(useKanbanStore.getState().tasks).toEqual(tasks)
+  })
+
+  it('rolls only the moved task back to the given status when the move fails', () => {
+    useKanbanStore.getState().setTasks(tasks)
+    useKanbanStore.getState().startMove('task-a', 'IN_PROGRESS')
+    useKanbanStore.getState().finishMove('DONE')
+
+    expect(useKanbanStore.getState().tasks.map((task) => task.status)).toEqual(['DONE', 'DONE'])
+    expect(useKanbanStore.getState().pendingMove).toBeNull()
   })
 
   it('tracks the active task id', () => {

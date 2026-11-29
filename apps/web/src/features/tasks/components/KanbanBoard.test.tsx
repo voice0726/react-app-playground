@@ -63,7 +63,7 @@ async function chooseStatus(taskTitle: string, status: TaskStatus) {
   fireEvent.change(select, { target: { value: status } })
 }
 
-beforeEach(() => useKanbanStore.setState({ tasks, activeTaskId: null }))
+beforeEach(() => useKanbanStore.setState({ tasks, activeTaskId: null, pendingMove: null }))
 afterEach(() => {
   cleanup()
   server.resetHandlers()

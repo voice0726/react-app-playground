@@ -53,7 +53,8 @@ export function KanbanBoard() {
   const tasks = useKanbanStore((state) => state.tasks)
   const activeTaskId = useKanbanStore((state) => state.activeTaskId)
   const setActiveTaskId = useKanbanStore((state) => state.setActiveTaskId)
-  const moveTask = useKanbanStore((state) => state.moveTask)
+  const startMove = useKanbanStore((state) => state.startMove)
+  const finishMove = useKanbanStore((state) => state.finishMove)
   const createTask = useCreateTask()
   const updateTaskStatus = useUpdateTaskStatus()
   const [newTaskStatus, setNewTaskStatus] = useState<TaskStatus | null>(null)
@@ -97,7 +98,8 @@ export function KanbanBoard() {
     }
 
     statusChangeLock.current = true
-    moveTask(taskId, nextStatus)
+    startMove(taskId, nextStatus)
+    let rollbackStatus: TaskStatus | undefined
     try {
       await updateTaskStatus.mutateAsync({ id: taskId, status: nextStatus })
     } catch {
@@ -105,8 +107,9 @@ export function KanbanBoard() {
       const latest = queryClient
         .getQueryData<Task[]>(taskKeys.list(organization.id))
         ?.find((item) => item.id === taskId)
-      moveTask(taskId, latest?.status ?? task.status)
+      rollbackStatus = latest?.status ?? task.status
     } finally {
+      finishMove(rollbackStatus)
       statusChangeLock.current = false
     }
   }
