@@ -14,9 +14,10 @@ const WORKFLOWS = new Map([
 ]);
 const PR_EVENTS = new Set(['pull_request', 'pull_request_target', 'pull_request_review']);
 const LOG_LINES = 40;
-// 失敗 job が数件あっても、表・artifact・Decisions の判定を本文の上限内に残すための予算
+// 失敗 job がいくつ重なっても、表・artifact・Decisions の判定を本文の上限内に残すための予算
 const LOG_LINE_CHARS = 500;
 const LOG_CHARS = 6000;
+const LOG_TOTAL_CHARS = 30_000;
 const SUMMARY_LIMIT = 3000;
 // コメント本文の上限は 65536 文字
 const BODY_LIMIT = 60_000;
@@ -101,7 +102,11 @@ export function extractLogTail(text, limit = LOG_LINES) {
     .slice(Math.max(0, end - limit + 1), end + 1)
     .map((line) => truncate(line, LOG_LINE_CHARS))
     .join('\n');
-  return tail.length <= LOG_CHARS ? tail : `…${tail.slice(-LOG_CHARS)}`;
+  return keepEnd(tail, LOG_CHARS);
+}
+
+function keepEnd(text, limit) {
+  return text.length <= limit ? text : `…${text.slice(-limit)}`;
 }
 
 function fenced(text) {
@@ -127,6 +132,9 @@ export function buildReport({ headSha, runs, decisions }) {
     }
   }
 
+  const failedCount = rows.filter(({ job }) => job.conclusion === 'failure').length;
+  const logBudget = Math.floor(LOG_TOTAL_CHARS / Math.max(1, failedCount));
+
   for (const { run, jobs, artifacts } of runs) {
     for (const job of jobs.filter((item) => item.conclusion === 'failure')) {
       const steps = (job.steps ?? []).filter((step) => step.conclusion === 'failure').map((step) => `\`${step.name}\``);
@@ -135,7 +143,7 @@ export function buildReport({ headSha, runs, decisions }) {
       if (job.logTail === null) {
         lines.push(`ログを取得できませんでした。[job のログ](${job.html_url})を開いてください。`);
       } else {
-        lines.push('<details open><summary>ログ末尾</summary>', '', fenced(job.logTail), '', '</details>');
+        lines.push('<details open><summary>ログ末尾</summary>', '', fenced(keepEnd(job.logTail, logBudget)), '', '</details>');
       }
     }
     if (artifacts.length > 0 && jobs.some((job) => job.conclusion === 'failure')) {

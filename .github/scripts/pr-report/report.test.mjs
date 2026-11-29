@@ -89,6 +89,19 @@ test('extractLogTail は長い行と長いログを切り詰め、失敗が重�
   assert.match(body, /保存されたレポート/);
 });
 
+test('buildReport は失敗 job が多くてもログの合計を予算内に収め、後続の節を残す', () => {
+  const failed = (id) => job({ id, name: `job${id}`, conclusion: 'failure', logTail: 'x'.repeat(6000) });
+  const body = buildReport({
+    headSha: SHA,
+    runs: [{ run: { id: 10, path: CI, html_url: 'u' }, jobs: Array.from({ length: 20 }, (_, i) => failed(i + 1)), artifacts: [{ id: 9, name: 'report' }] }],
+    decisions: [{ name: 'decision/deps-risk', output: { title: '判定', summary: 'z'.repeat(3000) } }],
+  });
+  assert.ok(body.length < 60_000);
+  assert.ok(body.trimEnd().endsWith('</details>'));
+  assert.match(body, /保存されたレポート/);
+  assert.match(body, /decision\/deps-risk/);
+});
+
 test('buildReport は成否の表、失敗ログ、artifact、Decisions の判定を載せる', () => {
   const body = buildReport({
     headSha: SHA,
