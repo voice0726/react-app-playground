@@ -12,6 +12,10 @@ fi
 # shellcheck disable=SC1090
 . "$env_file"
 
+if ps -p "$PID" >/dev/null 2>&1 && [ "$(ps -o lstart= -p "$PID")" != "$STARTED" ]; then
+  echo "WARN pid $PID was started at $(ps -o lstart= -p "$PID"), not $STARTED; it is another process. Not stopping it; state kept at $run_dir/state" >&2
+  exit 1
+fi
 if ps -p "$PID" >/dev/null 2>&1 || pgrep -g "$PID" >/dev/null 2>&1; then
   kill -TERM -- "-$PID" 2>/dev/null || true
   for _ in $(seq 1 10); do pgrep -g "$PID" >/dev/null 2>&1 || break; sleep 1; done

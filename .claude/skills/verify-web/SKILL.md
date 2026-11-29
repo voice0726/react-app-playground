@@ -14,8 +14,11 @@ apps/web を MSW のモックデータで起動し、ブラウザで操作して
 前提は 2 つある。`apps/web/src/routeTree.gen.ts` が無い新しい worktree では、先に `pnpm --filter @playground/web build` を実行する。Chromium が無ければ `pnpm exec playwright install chromium chromium-headless-shell` を実行する。
 
 ```sh
+S=$(git rev-parse --show-toplevel)/.claude/skills/verify-web
 run=$($S/scripts/launch.sh)        # 空きポートを自動で選ぶ。ポートを固定するなら launch.sh 54000
 ```
+
+起動に失敗すると、`launch.sh` は起動したプロセスグループを止めて exit 1 を返す。Vite のログは run ディレクトリの `state/vite.log` に残り、そのパスを標準エラーに出す。
 
 `launch.sh` は Vite を `VITE_USE_MSW=true` で `127.0.0.1:<port>` に起動し、`/mockServiceWorker.js` が 200 を返したら run ディレクトリ（`.verify-web/<日時>-<port>/`）を標準出力に出す。HTTP が応答しただけでは使える状態とは限らない。続けて必ず Doctor を通す。
 
@@ -47,6 +50,7 @@ node $S/scripts/drive.mjs "$run" $S/journeys/tasks-board.mjs tasks-board
 - `page` / `expect` は `@playwright/test` のもの。`page.goto('/tasks')` のように相対パスで開く
 - `shot(name)` は全画面の screenshot、`aria(name)` は body の ARIA snapshot を連番付きで保存する
 - `note(text)` は `notes.txt` に 1 行追記する。API の応答値など、画面に出ない根拠を残す
+- 同じ run で同じ label の保存先が既にあると、`drive.mjs` は実行せずに exit 2 を返す。やり直すときは label を変える
 
 要素は role と accessible name で指す。`getByRole('button', { name: '新規顧客', exact: true })` や `getByLabel('名前', { exact: true })` の形である。各画面の実際の名前は `features/` の各ファイルにある。CSS クラスや DOM の位置は、ラベルの無い要素（Kanban の列 = `.mantine-Paper-root`）に限って使う。
 
@@ -75,7 +79,7 @@ journey は利用者の操作経路だけを通す。store の直接書き換え
 $S/scripts/cleanup.sh "$run"
 ```
 
-この run のプロセスグループだけを止め、`<run>/state/` を消す。`<run>/artifacts/` は残る。プロセス名で kill しない。失敗した run の後も必ず実行する。
+この run のプロセスグループだけを止め、`<run>/state/` を消す。`<run>/artifacts/` は残る。プロセス名で kill しない。失敗した run の後も必ず実行する。記録した PID が起動時と別のプロセスに使われていたら、止めずに警告を出して exit 1 を返し、`state/` を残す。
 
 古い証跡が不要になったら `.verify-web/<run-id>/` を手で消す。`.verify-web/` は git 管理外である。
 

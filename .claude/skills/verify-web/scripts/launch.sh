@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Usage: launch.sh [port]
 # MSW モードの Vite を専用プロセスグループで起動し、run ディレクトリを標準出力に出す。
+# 起動に失敗したら、起動したプロセスグループを止めてから exit 1 する。ログは state/vite.log に残す。
 set -euo pipefail
 
 root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
@@ -8,6 +9,7 @@ port=${1:-$(node -e "const s=require('node:net').createServer();s.listen(0,'127.
 run_id=${VERIFY_RUN_ID:-$(date +%Y%m%d-%H%M%S)-$port}
 run_dir="$root/.verify-web/$run_id"
 url="http://127.0.0.1:$port"
+timeout_s=60
 
 if lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; then
   echo "port $port is already in use; pick another port" >&2
@@ -28,27 +30,39 @@ set -m
 pid=$!
 set +m
 
-cat >"$run_dir/state/env" <<EOF
-PID=$pid
-PORT=$port
-URL=$url
-ROOT=$root
-REV=$(git -C "$root" rev-parse HEAD)
-EOF
+ready=false
+stop_on_failure() {
+  [ "$ready" = true ] && return
+  kill -TERM -- "-$pid" 2>/dev/null || true
+  echo "launch failed; stopped pgid $pid. log: $run_dir/state/vite.log" >&2
+}
+trap stop_on_failure EXIT
+trap 'exit 130' INT TERM
 
-for _ in $(seq 1 60); do
+# cleanup.sh は STARTED が一致するときだけ止める。PID が別のプロセスに再利用されていたら止めない
+{
+  printf 'PID=%q\n' "$pid"
+  printf 'STARTED=%q\n' "$(ps -o lstart= -p "$pid")"
+  printf 'PORT=%q\n' "$port"
+  printf 'URL=%q\n' "$url"
+  printf 'ROOT=%q\n' "$root"
+  printf 'REV=%q\n' "$(git -C "$root" rev-parse HEAD)"
+} >"$run_dir/state/env"
+
+while [ "$SECONDS" -lt "$timeout_s" ]; do
   if ! ps -p "$pid" >/dev/null 2>&1; then
     echo "vite exited early; log:" >&2
     cat "$run_dir/state/vite.log" >&2
     exit 1
   fi
-  if [ "$(curl -s -o /dev/null -w '%{http_code}' "$url/mockServiceWorker.js")" = 200 ]; then
+  if [ "$(curl -s --connect-timeout 1 --max-time 2 -o /dev/null -w '%{http_code}' "$url/mockServiceWorker.js" || true)" = 200 ]; then
+    ready=true
     echo "$run_dir"
     exit 0
   fi
   sleep 1
 done
 
-echo "vite did not answer within 60s; log:" >&2
+echo "vite did not answer within ${timeout_s}s; log:" >&2
 cat "$run_dir/state/vite.log" >&2
 exit 1

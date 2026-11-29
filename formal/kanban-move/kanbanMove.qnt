@@ -13,6 +13,8 @@
 // setTasks は route.tsx の useEffect が query data の参照が変わったときだけ呼ぶ。
 // TanStack Query は内容の同じデータで参照を置き換えない（structural sharing）。
 // そのため、取得結果が cache と同じなら board は変わらない。
+// useEffect は描画の後に走り、mutateAsync の resolve はそれを待たない。
+// そのため cache の更新と lock の解除（fetchResolve）と、board への反映（syncBoard）を別の一歩にする。
 module kanbanMove {
   // true: サーバーが保存した後に、クライアントへ失敗として届く応答を許す
   const LOST_RESPONSE: bool
@@ -37,14 +39,17 @@ module kanbanMove {
   var lock: bool
   var saves: Set[Save]
   var fetch: Fetch
+  // cache が変わり、useEffect の setTasks がまだ走っていない
+  var effectPending: bool
 
   // invalidateQueries の refetch が終わるか取り消されると mutateAsync が resolve し、finally が lock を外す
   pure def settled(ss: Set[Save]): Set[Save] = ss.filter(s => s.phase != "refetching")
-  def releaseIfSettled(ss: Set[Save]): bool = if (ss.exists(s => s.phase == "refetching")) false else lock
+  // 取得が終わった後の lock の値。refetch を待つ保存があれば、その保存の finally で lock は false になる
+  def lockAfterFetch(ss: Set[Save]): bool = if (ss.exists(s => s.phase == "refetching")) false else lock
 
   action init = all {
     server' = INIT, cache' = INIT, board' = INIT,
-    loadError' = false, lock' = false, saves' = Set(), fetch' = IDLE,
+    loadError' = false, lock' = false, saves' = Set(), fetch' = IDLE, effectPending' = false,
   }
 
   // KanbanBoard.tsx handleStatusChange: 選択欄の onChange とドラッグの onDragEnd の両方がここに来る
@@ -54,20 +59,21 @@ module kanbanMove {
     lock' = true,
     board' = board.set(t, target), // moveTask による楽観的更新
     saves' = saves.union(Set({ task: t, to: target, from: board.get(t), phase: "sent" })),
-    server' = server, cache' = cache, loadError' = loadError, fetch' = fetch,
+    server' = server, cache' = cache, loadError' = loadError, fetch' = fetch, effectPending' = effectPending,
   }
 
   action serverApply(s: Save): bool = all {
     s.phase == "sent",
     server' = server.set(s.task, s.to),
     saves' = saves.exclude(Set(s)).union(Set({ ...s, phase: "applied" })),
-    cache' = cache, loadError' = loadError, board' = board, lock' = lock, fetch' = fetch,
+    cache' = cache, loadError' = loadError, board' = board, lock' = lock, fetch' = fetch, effectPending' = effectPending,
   }
 
   action serverReject(s: Save): bool = all {
     s.phase == "sent",
     saves' = saves.exclude(Set(s)).union(Set({ ...s, phase: "rejected" })),
     server' = server, cache' = cache, loadError' = loadError, board' = board, lock' = lock, fetch' = fetch,
+    effectPending' = effectPending,
   }
 
   // useUpdateTaskStatus の onSuccess: invalidateQueries は実行中の取得を取り消して取り直す。
@@ -76,7 +82,7 @@ module kanbanMove {
     s.phase == "applied",
     saves' = settled(saves.exclude(Set(s))).union(Set({ ...s, phase: "refetching" })),
     fetch' = { state: "sent", snap: fetch.snap },
-    server' = server, cache' = cache, loadError' = loadError, board' = board, lock' = lock,
+    server' = server, cache' = cache, loadError' = loadError, board' = board, lock' = lock, effectPending' = effectPending,
   }
 
   // mutateAsync が reject: catch で moveTask(taskId, task.status)、finally で lock を外す
@@ -85,7 +91,7 @@ module kanbanMove {
     board' = board.set(s.task, s.from),
     lock' = false,
     saves' = saves.exclude(Set(s)),
-    server' = server, cache' = cache, loadError' = loadError, fetch' = fetch,
+    server' = server, cache' = cache, loadError' = loadError, fetch' = fetch, effectPending' = effectPending,
   }
 
   // フォーカス・再マウント時の refetch。実行中の取得があればそれを共有する（cancelRefetch: false）
@@ -93,24 +99,35 @@ module kanbanMove {
     fetch.state == "idle",
     fetch' = { state: "sent", snap: fetch.snap },
     server' = server, cache' = cache, loadError' = loadError, board' = board, lock' = lock, saves' = saves,
+    effectPending' = effectPending,
   }
 
   action fetchRead: bool = all {
     fetch.state == "sent",
     fetch' = { state: "read", snap: server },
     server' = server, cache' = cache, loadError' = loadError, board' = board, lock' = lock, saves' = saves,
+    effectPending' = effectPending,
   }
 
-  // useEffect -> setTasks(data)
+  // query data の更新。参照が変われば useEffect の setTasks が後で走る
   action fetchResolve: bool = all {
     fetch.state == "read",
-    if (fetch.snap != cache) all { cache' = fetch.snap, board' = fetch.snap }
-    else all { cache' = cache, board' = board },
+    if (fetch.snap != cache) all { cache' = fetch.snap, effectPending' = true }
+    else all { cache' = cache, effectPending' = effectPending },
+    board' = board,
     loadError' = false,
     fetch' = IDLE,
     saves' = settled(saves),
-    lock' = releaseIfSettled(saves),
+    lock' = lockAfterFetch(saves),
     server' = server,
+  }
+
+  // route.tsx の useEffect -> setTasks(data)。描画の後に、その時点の query data で board を置き換える
+  action syncBoard: bool = all {
+    effectPending,
+    board' = cache,
+    effectPending' = false,
+    server' = server, cache' = cache, loadError' = loadError, lock' = lock, saves' = saves, fetch' = fetch,
   }
 
   // retry: 1 の後も失敗。data は残り isError が立つ。invalidateQueries は失敗を握りつぶして resolve する
@@ -120,8 +137,8 @@ module kanbanMove {
     loadError' = true,
     fetch' = IDLE,
     saves' = settled(saves),
-    lock' = releaseIfSettled(saves),
-    server' = server, cache' = cache, board' = board,
+    lock' = lockAfterFetch(saves),
+    server' = server, cache' = cache, board' = board, effectPending' = effectPending,
   }
 
   action step = any {
@@ -133,17 +150,20 @@ module kanbanMove {
       nondet s = saves.oneOf()
       any { serverApply(s), serverReject(s), responseOk(s), responseError(s) },
     },
-    backgroundFetch, fetchRead, fetchResolve, fetchFail,
+    backgroundFetch, fetchRead, fetchResolve, syncBoard, fetchFail,
   }
 
   // 保存中は次の移動を受け付けない: 同時に走る PATCH は 1 本まで
   val atMostOneSave = saves.size() <= 1
-  // 保存も取得も終わり読み込みエラーも出ていないとき、ボードはサーバーの状態と一致する
+  // 保存も取得も画面への反映も終わり、読み込みエラーも出ていないとき、ボードはサーバーの状態と一致する
   val quiescentBoardMatchesServer =
-    (saves == Set() and fetch.state == "idle" and not(loadError)) implies board == server
-  // lock が外れた直後も同じ。失敗時の「元の状態に戻しました」が事実であることを含む
+    (saves == Set() and fetch.state == "idle" and not(effectPending) and not(loadError)) implies board == server
+  // lock が外れた後も同じ。失敗時の「元の状態に戻しました」が事実であることを含む
   val unlockedBoardMatchesServer =
-    (not(lock) and fetch.state == "idle" and not(loadError)) implies board == server
+    (not(lock) and fetch.state == "idle" and not(effectPending) and not(loadError)) implies board == server
+  // 応答が届くまで、移したタスクは移動先の列に表示され続ける（楽観的更新が途中で戻らない）
+  val savingBoardShowsTarget =
+    saves.forall(s => (s.phase == "sent" or s.phase == "applied") implies board.get(s.task) == s.to)
 }
 
 // 検査の構成。どの構成でどの性質を検査し、何を期待するかは check.sh の expectations にある

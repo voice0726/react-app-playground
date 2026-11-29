@@ -12,6 +12,8 @@ export default async ({ page, expect, shot, aria, note }) => {
   const saved = page.waitForResponse((r) => r.url().endsWith('/api/tasks/task-001') && r.request().method() === 'PATCH')
   // 保存成功時の invalidate で一覧を取り直す。これをサーバー側の値の読み直しとして使う
   const refetched = saved.then(() => page.waitForResponse((r) => new URL(r.url()).pathname === '/api/tasks' && r.request().method() === 'GET'))
+  // saved が失敗すると refetched は await される前に reject する。未処理の rejection で runner が証跡の保存前に落ちないよう、先に受けておく
+  refetched.catch(() => {})
   await move.selectOption('IN_PROGRESS')
   const response = await saved
   note(`PATCH /api/tasks/task-001 -> ${response.status()} body=${response.request().postData()}`)
