@@ -1,9 +1,9 @@
 import { TestOrganization } from '@/test/organization'
 import { MantineProvider } from '@mantine/core'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { delay, HttpResponse, http } from 'msw'
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { useTasks } from '@/features/tasks/api/queries'
@@ -39,6 +39,17 @@ function SyncedBoard() {
     if (tasksQuery.data !== undefined) setTasks(tasksQuery.data)
   }, [setTasks, tasksQuery.data])
   return tasksQuery.data === undefined ? null : <KanbanBoard />
+}
+
+// 別画面を経由してタスク画面へ戻ると、ボードは作り直される
+function RemountableBoard() {
+  const [mount, setMount] = useState(0)
+  return (
+    <>
+      <button type="button" onClick={() => setMount((value) => value + 1)}>remount</button>
+      <SyncedBoard key={mount} />
+    </>
+  )
 }
 
 function serverTasks(initial: Task[]) {
@@ -157,6 +168,73 @@ describe('KanbanBoard', () => {
     expect((await screen.findByRole('alert')).textContent).toContain('サーバーの最新の状態を表示しています')
     await waitFor(() => expect(boardStatus('task-a')).toBe('IN_PROGRESS'))
     expect(backend.get().find((task) => task.id === 'task-a')?.status).toBe('IN_PROGRESS')
+  })
+
+  it('keeps moves exclusive across a remount and rolls back only the failed task', async () => {
+    const backend = serverTasks([tasks[0]!, { ...tasks[1]!, status: 'IN_PROGRESS' }])
+    let patchCount = 0
+    let failPatch!: () => void
+    const patchGate = new Promise<void>((resolve) => {
+      failPatch = resolve
+    })
+    server.use(
+      http.get('*/api/tasks', () => HttpResponse.json(backend.get())),
+      http.patch('*/api/tasks/:id', async () => {
+        patchCount += 1
+        await patchGate
+        return new HttpResponse(null, { status: 500 })
+      }),
+    )
+    renderBoard(<RemountableBoard />)
+    await screen.findByRole('combobox', { name: 'Task A を移動' })
+
+    await chooseStatus('Task A', 'DONE')
+    await waitFor(() => expect(patchCount).toBe(1))
+    fireEvent.click(screen.getByRole('button', { name: 'remount' }))
+    await screen.findByRole('combobox', { name: 'Task B を移動' })
+
+    expect(screen.getByRole('combobox', { name: 'Task B を移動' }).hasAttribute('disabled')).toBe(true)
+    await chooseStatus('Task B', 'DONE')
+    expect(boardStatus('task-b')).toBe('IN_PROGRESS')
+
+    failPatch()
+    await waitFor(() => expect(boardStatus('task-a')).toBe('TODO'))
+    expect(boardStatus('task-b')).toBe('IN_PROGRESS')
+    expect(patchCount).toBe(1)
+  })
+
+  it('shows the list refetched during a successful save instead of the move target', async () => {
+    const backend = serverTasks(tasks)
+    let patchStarted = false
+    let respond!: () => void
+    const patchGate = new Promise<void>((resolve) => {
+      respond = resolve
+    })
+    server.use(
+      http.get('*/api/tasks', () => HttpResponse.json(backend.get())),
+      http.patch('*/api/tasks/:id', async ({ params, request }) => {
+        const body = await request.json() as { status: TaskStatus }
+        backend.set(String(params.id), body.status)
+        patchStarted = true
+        await patchGate
+        return HttpResponse.json({ ...tasks[0], id: String(params.id), status: body.status })
+      }),
+    )
+    const { queryClient } = renderBoard(<SyncedBoard />)
+    await screen.findByRole('combobox', { name: 'Task A を移動' })
+
+    await chooseStatus('Task A', 'DONE')
+    await waitFor(() => expect(patchStarted).toBe(true))
+    // 応答を待つ間に別の利用者が進行中へ変え、その一覧を取り直す
+    backend.set('task-a', 'IN_PROGRESS')
+    // 一覧の反映（useEffect の setTasks）まで済ませてから応答を返す
+    await act(() => queryClient.refetchQueries({ queryKey: ['tasks'] }))
+    expect(boardStatus('task-a')).toBe('DONE')
+
+    respond()
+    await waitFor(() => expect(boardStatus('task-a')).toBe('IN_PROGRESS'))
+    expect(useKanbanStore.getState().pendingMove).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   it('saves a status selected through the keyboard-accessible native control', async () => {

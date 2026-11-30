@@ -68,11 +68,12 @@ pstack の `/statechart` は Quint に対応していない。`quint compile --t
 
 利用者の操作がこの隙に入る必要がある。TanStack Query は購読者への通知を後のタスクで行う。そのため隙は数ミリ秒あると考えられるが、実機での幅は確かめていない仮説である。
 
-修正は次の 3 点である。
+修正は次の 4 点である。
 
 - `useUpdateTaskStatus` の一覧の取り直しを `onSettled` に移し、失敗の応答でも取り直す（F2）
 - 失敗時は、控えた `task.status` ではなく、取り直した query data にあるそのタスクの列へ戻す（F1、F3 の 16 状態の反例）
 - 保存中の移動を store の `pendingMove` に控え、`setTasks` はそれを query data の上に重ねて反映する。`finishMove` で外す（F3 の 8 状態の反例）
+- `finishMove` は成功時も、取り直した query data の列を置く。取得に失敗したときだけ移動先の列を残す
 
 `onError` で一覧を invalidate するだけでは F1 は直らない。`mutateAsync` の reject は取り直しの完了を待ってから `catch` に来るので、控えた古い列で戻すと、取り直しで正しくなったボードを上書きする。警告の文言は「サーバーの最新の状態を表示しています。」に変えた。F2 では移動後の列が表示されるので、「元の状態に戻しました」は事実と違うためである。
 
@@ -82,9 +83,9 @@ pstack の `/statechart` は Quint に対応していない。`quint compile --t
 
 | ファイル | 関数・箇所 | モデルの対応 |
 | --- | --- | --- |
-| `apps/web/src/features/tasks/components/KanbanBoard.tsx` | `handleStatusChange`・`handleDragEnd`・`statusChangeLock` | `move`・`responseError`・`lock` |
+| `apps/web/src/features/tasks/components/KanbanBoard.tsx` | `handleStatusChange`・`handleDragEnd` | `move`・`responseError`・`finishMoves` |
 | `apps/web/src/features/tasks/components/TaskCard.tsx` | `TaskStatusSelect` の `onChange` | `move` |
-| `apps/web/src/features/tasks/stores/kanban.store.ts` | `startMove`・`finishMove`・`setTasks`（`pendingMove` を重ねる） | `move`・`rollBack`・`overlay` |
+| `apps/web/src/features/tasks/stores/kanban.store.ts` | `startMove`（`pendingMove` による排他）・`finishMove`・`setTasks`（`pendingMove` を重ねる） | `lock`・`move`・`finishMoves`・`overlay` |
 | `apps/web/src/features/tasks/api/mutations.ts` | `useUpdateTaskStatus` の `onSettled` | `responseOk`・`responseError` |
 | `apps/web/src/features/tasks/api/queries.ts` | `useTasks` | `fetch`・`cache` |
 | `apps/web/src/routes/_authenticated/tasks/route.tsx` | `useEffect` の `setTasks`・`isError` の警告 | `syncBoard`・`effectPending`・`loadError` |
@@ -106,8 +107,9 @@ pstack の `/statechart` は Quint に対応していない。`quint compile --t
 - タスク 2 件・状態 3 種の全状態を検査する。タスク 3 件での検査は、画面への反映を分ける前の TLA+ のモデルで `reliable` と `lockCheck` に当たる構成について行っただけで、今のモデルでは行っていない
 - 書き手はこの画面 1 つだけ。他の利用者の同時編集はモデルに無い
 - タスクは status だけを持つ。`setTasks` は query data の参照が変わると、status 以外の項目だけが変わった取得でも store を置き換え、保存中の楽観的な移動を一時的に戻す。書き手が 1 人なら、status 以外が変わるのは保存中にタスクを作成した場合に限られる。タスク作成はモデルに無いので、この経路は検査していない
-- ロックは `KanbanBoard` のインスタンスごとの `useRef` である。保存中に画面を離れて戻ると、新しいインスタンスのロックは外れた状態で始まり、古い PATCH が終わる前に次の移動を送れる。モデルは 1 回のマウントの間だけを扱うので、`atMostOneSave` はマウントをまたぐと保証しない。この重なりが実害を生むかは確かめていない仮説である
-- 保存中に選択欄とグリップを無効にする UI（`isStatusChangePending`）はモデルに無い。ロックは handler の `statusChangeLock` だけで成り立つことを確かめている
+- ロックは store の `pendingMove` で、ボードの再マウントをまたいで残る。モデルはマウントを区別しないので、この共有はモデルの `lock` がそのまま表す。以前はインスタンスごとの `useRef` で、保存中に画面を離れて戻ると次の移動を送れた。そのとき古い保存の失敗処理が、新しい移動のタスクを巻き戻していた
+- 保存中に選択欄とグリップを無効にする UI（`isStatusChangePending`）はモデルに無い。ロックは `startMove` の確認だけで成り立つことを確かめている
+- 保存中に他の利用者が同じタスクを変えると、成功時の `finishMove` は取り直した一覧の列を置く。他の書き手はモデルに無いので、この経路は単体テストだけで確かめている
 - ダッシュボードの invalidate、タスク作成フォームはモデルに無い
 
 ## 同期した commit

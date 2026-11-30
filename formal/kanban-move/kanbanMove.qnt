@@ -1,11 +1,11 @@
 // タスクボードの状態移動の保存（apps/web/src/features/tasks）のモデル。
 //
 // 対応するコード
-//   board     : stores/kanban.store.ts の tasks（moveTask / setTasks）
+//   board     : stores/kanban.store.ts の tasks（startMove / finishMove / setTasks）
 //   cache     : api/queries.ts の useTasks が持つ query data
 //   loadError : useTasks の isError。routes/_authenticated/tasks/route.tsx が
 //               「タスクを読み込めませんでした。」を出す
-//   lock      : components/KanbanBoard.tsx の statusChangeLock.current
+//   lock      : stores/kanban.store.ts の pendingMove が null でないこと（startMove が排他を取る）
 //   saves     : KanbanBoard.tsx handleStatusChange が発行した PATCH（api/mutations.ts useUpdateTaskStatus）
 //   fetch     : tasks 一覧の GET。TanStack Query は 1 query につき 1 本だけ取得を走らせる
 //   server    : バックエンドが保存している状態
@@ -48,9 +48,11 @@ module kanbanMove {
   pure def settled(ss: Set[Save]): Set[Save] = ss.filter(s => not(waitingRefetch(s)))
   // 取得が終わった後の lock の値。refetch を待つ保存があれば、その保存の finally で lock は false になる
   def lockAfterFetch(ss: Set[Save]): bool = if (ss.exists(s => waitingRefetch(s))) false else lock
-  // catch の巻き戻しと finally の finishMove: query data にあるそのタスクの列へ戻す
-  pure def rollBack(b: Board, c: Board, ss: Set[Save]): Board =
-    ss.fold(b, (acc, s) => if (s.phase == "rollingBack") acc.set(s.task, c.get(s.task)) else acc)
+  // finally の finishMove: 取り直した query data にあるそのタスクの列を置く。
+  // 取得に失敗したとき（fetchFail）は、成功した保存は移動先のまま、失敗した保存だけ query data の列へ戻す
+  pure def finishMoves(b: Board, c: Board, ss: Set[Save], refetched: bool): Board =
+    ss.fold(b, (acc, s) =>
+      if (s.phase == "rollingBack" or (refetched and s.phase == "refetching")) acc.set(s.task, c.get(s.task)) else acc)
   // kanban.store.ts の setTasks: finishMove までの保存中の移動（pendingMove）を query data に重ねる
   pure def overlay(c: Board, ss: Set[Save]): Board = ss.fold(c, (acc, s) => acc.set(s.task, s.to))
 
@@ -61,7 +63,7 @@ module kanbanMove {
 
   // KanbanBoard.tsx handleStatusChange: 選択欄の onChange とドラッグの onDragEnd の両方がここに来る
   action move(t: str, target: str): bool = all {
-    not(lock),                     // statusChangeLock.current の確認
+    not(lock),                     // startMove が pendingMove を確かめる
     board.get(t) != target,      // task.status === nextStatus なら何もしない
     lock' = true,
     board' = board.set(t, target), // startMove による楽観的更新
@@ -121,7 +123,7 @@ module kanbanMove {
     fetch.state == "read",
     if (fetch.snap != cache) all { cache' = fetch.snap, effectPending' = true }
     else all { cache' = cache, effectPending' = effectPending },
-    board' = rollBack(board, fetch.snap, saves),
+    board' = finishMoves(board, fetch.snap, saves, true),
     loadError' = false,
     fetch' = IDLE,
     saves' = settled(saves),
@@ -145,7 +147,7 @@ module kanbanMove {
     fetch' = IDLE,
     saves' = settled(saves),
     lock' = lockAfterFetch(saves),
-    board' = rollBack(board, cache, saves),
+    board' = finishMoves(board, cache, saves, false),
     server' = server, cache' = cache, effectPending' = effectPending,
   }
 

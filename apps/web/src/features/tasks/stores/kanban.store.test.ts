@@ -43,19 +43,39 @@ describe('kanban store', () => {
   it('applies lists as they are once the move has finished', () => {
     useKanbanStore.getState().setTasks(tasks)
     useKanbanStore.getState().startMove('task-a', 'IN_PROGRESS')
-    useKanbanStore.getState().finishMove()
+    useKanbanStore.getState().finishMove('task-a', 'IN_PROGRESS')
     useKanbanStore.getState().setTasks(tasks)
 
     expect(useKanbanStore.getState().tasks).toEqual(tasks)
   })
 
-  it('rolls only the moved task back to the given status when the move fails', () => {
+  it('sets only the moved task to the settled status when the move finishes', () => {
     useKanbanStore.getState().setTasks(tasks)
     useKanbanStore.getState().startMove('task-a', 'IN_PROGRESS')
-    useKanbanStore.getState().finishMove('DONE')
+    useKanbanStore.getState().finishMove('task-a', 'DONE')
 
     expect(useKanbanStore.getState().tasks.map((task) => task.status)).toEqual(['DONE', 'DONE'])
     expect(useKanbanStore.getState().pendingMove).toBeNull()
+  })
+
+  it('refuses a second move until the first one finishes', () => {
+    useKanbanStore.getState().setTasks(tasks)
+
+    expect(useKanbanStore.getState().startMove('task-a', 'IN_PROGRESS')).toBe(true)
+    expect(useKanbanStore.getState().startMove('task-b', 'TODO')).toBe(false)
+    expect(useKanbanStore.getState().tasks.map((task) => task.status)).toEqual(['IN_PROGRESS', 'DONE'])
+
+    useKanbanStore.getState().finishMove('task-a', 'IN_PROGRESS')
+    expect(useKanbanStore.getState().startMove('task-b', 'TODO')).toBe(true)
+  })
+
+  it('keeps the pending move of another task when a move finishes', () => {
+    useKanbanStore.getState().setTasks(tasks)
+    useKanbanStore.getState().startMove('task-b', 'TODO')
+    useKanbanStore.getState().finishMove('task-a', 'IN_PROGRESS')
+
+    expect(useKanbanStore.getState().pendingMove).toEqual({ taskId: 'task-b', status: 'TODO' })
+    expect(useKanbanStore.getState().tasks.map((task) => task.status)).toEqual(['IN_PROGRESS', 'TODO'])
   })
 
   it('tracks the active task id', () => {

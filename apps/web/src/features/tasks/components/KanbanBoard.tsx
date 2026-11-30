@@ -55,10 +55,10 @@ export function KanbanBoard() {
   const setActiveTaskId = useKanbanStore((state) => state.setActiveTaskId)
   const startMove = useKanbanStore((state) => state.startMove)
   const finishMove = useKanbanStore((state) => state.finishMove)
+  const isMovePending = useKanbanStore((state) => state.pendingMove !== null)
   const createTask = useCreateTask()
   const updateTaskStatus = useUpdateTaskStatus()
   const [newTaskStatus, setNewTaskStatus] = useState<TaskStatus | null>(null)
-  const statusChangeLock = useRef(false)
   const createSession = useRef(0)
   const sensors = useSensors(
     useSensor(PointerSensor, {
@@ -93,24 +93,23 @@ export function KanbanBoard() {
   const handleStatusChange = async (taskId: string, nextStatus: TaskStatus) => {
     const task = useKanbanStore.getState().tasks.find((item) => item.id === taskId)
 
-    if (!canEdit || statusChangeLock.current || task === undefined || task.status === nextStatus) {
+    if (!canEdit || task === undefined || task.status === nextStatus || !startMove(taskId, nextStatus)) {
       return
     }
 
-    statusChangeLock.current = true
-    startMove(taskId, nextStatus)
-    let rollbackStatus: TaskStatus | undefined
+    let saved = false
     try {
       await updateTaskStatus.mutateAsync({ id: taskId, status: nextStatus })
+      saved = true
     } catch {
-      // 移動前に控えた列は保存中の再取得より古いことがあるので、取り直した一覧の列へ戻す
-      const latest = queryClient
-        .getQueryData<Task[]>(taskKeys.list(organization.id))
-        ?.find((item) => item.id === taskId)
-      rollbackStatus = latest?.status ?? task.status
+      // 失敗は finally で取り直した一覧の列へ戻す
     } finally {
-      finishMove(rollbackStatus)
-      statusChangeLock.current = false
+      // 保存中に重ねていた列の下に、取り直した一覧の列がある。移動前に控えた列は再取得より古いことがある
+      const listQuery = queryClient.getQueryState<Task[]>(taskKeys.list(organization.id))
+      const latest = listQuery?.data?.find((item) => item.id === taskId)?.status
+      const refetchFailed = listQuery?.status === 'error'
+      const fallback = saved ? nextStatus : task.status
+      finishMove(taskId, latest === undefined || (saved && refetchFailed) ? fallback : latest)
     }
   }
 
@@ -157,7 +156,7 @@ export function KanbanBoard() {
               title={columnLabels[status]}
               status={status}
               tasks={tasksByStatus[status]}
-              isStatusChangePending={updateTaskStatus.isPending}
+              isStatusChangePending={isMovePending}
               onStatusChange={(taskId, nextStatus) => void handleStatusChange(taskId, nextStatus)}
               onAddTask={handleOpenCreate}
             />
