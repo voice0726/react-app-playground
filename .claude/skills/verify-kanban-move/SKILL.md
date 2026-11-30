@@ -24,14 +24,14 @@ description: タスクボードの状態移動の保存（KanbanBoard の handle
 formal/kanban-move/check.sh
 ```
 
-構成と性質の組 7 つを期待値と照合し、全部 `ok` なら exit 0 を返す。Quint は `pnpm dlx` で 0.33.1 に固定して取得する。初回は Quint が Apalache の配布物と Rust の評価器を `~/.quint/` に取得する。TLC 用の Java は `mise exec` で Temurin 21 を使い、グローバルの mise 設定は変えない。
+構成と性質の組 10 個を期待値と照合し、全部 `ok` なら exit 0 を返す。Quint は `pnpm dlx` で 0.33.1 に固定して取得する。初回は Quint が Apalache の配布物と Rust の評価器を `~/.quint/` に取得する。TLC 用の Java は `mise exec` で Temurin 21 を使い、グローバルの mise 設定は変えない。
 
 | 構成（Quint の module） | 前提 | 期待値 |
 | --- | --- | --- |
-| `reliable` | 一覧の取得は失敗せず、応答はサーバーで起きたことを伝える | `atMostOneSave` が成り立つ。既知の指摘 F3 で残りの 3 性質が違反する |
-| `lockCheck` | 取得失敗と応答の喪失を両方許す | `atMostOneSave` が成り立つ |
-| `fetchFailures` | 取得失敗を許す | 既知の指摘 F1 で `quiescentBoardMatchesServer` が違反する |
-| `lostResponse` | 応答の喪失を許す | 既知の指摘 F2 で `unlockedBoardMatchesServer` が違反する |
+| `reliable` | 一覧の取得は失敗せず、応答はサーバーで起きたことを伝える | 4 性質とも成り立つ（直した指摘 F3） |
+| `lockCheck` | 取得失敗と応答の喪失を両方許す | 4 性質とも成り立つ |
+| `fetchFailures` | 取得失敗を許す | `quiescentBoardMatchesServer` が成り立つ（直した指摘 F1） |
+| `lostResponse` | 応答の喪失を許す | `unlockedBoardMatchesServer` が成り立つ（直した指摘 F2） |
 
 `verify` は実行のたびに、Apalache が同梱する protobuf についての脆弱性警告を出す。検査の結果には関係しない。警告は消さずに残している。
 
@@ -46,9 +46,11 @@ pstack の `/statechart` は Quint に対応していない。`quint compile --t
 
 報告では、反例を利用者の操作と通信の出来事の手順に直して書く。各一歩の名前とコードの対応は、下の「変更が対象に触れるかの判断」の表にある。
 
-## 既知の指摘
+## 直した指摘
 
-**F1: 失敗時の巻き戻しが、保存中に届いた新しい値を上書きする。** `handleStatusChange` は移動前の `task.status` を控え、PATCH が失敗するとその値へ戻す。反例の手順は次のとおり。
+次の 3 件は形式検査で見つかり、直した。期待値を `violated` に戻しても、今のモデルでは反例は出ない。修正前の反例を読むには、修正前の commit のモデルで検査する。
+
+**F1: 失敗時の巻き戻しが、保存中に届いた新しい値を上書きする。** 修正前の `handleStatusChange` は移動前の `task.status` を控え、PATCH が失敗するとその値へ戻していた。反例の手順は次のとおり。
 
 1. 一覧の再取得が失敗し、画面に古い列が残る（警告「タスクを読み込めませんでした。」は出ている）
 2. 利用者がそのタスクを移す。コードは画面上の古い列を `task.status` として控える
@@ -57,16 +59,23 @@ pstack の `/statechart` は Quint に対応していない。`quint compile --t
 
 モデルは書き手が 1 人だけと仮定している。他の利用者が同じタスクを動かす環境では、手順 1 の「画面が古い」状態は取得失敗が無くても起きると考えられる。この点はモデルでは検査していない仮説である。
 
-**F2: サーバーで保存できた後に応答が失敗として届くと、画面だけが元に戻る。** タイムアウトや通信断で起きる。`onSuccess` を通らないので一覧は取り直されない。「元の状態に戻しました」と出たまま、サーバーは移動後の列になっている。
+**F2: サーバーで保存できた後に応答が失敗として届くと、画面だけが元に戻る。** タイムアウトや通信断で起きる。修正前は一覧の取り直しが `onSuccess` にあり、失敗の応答では一覧を取り直さなかった。「元の状態に戻しました」と出たまま、サーバーは移動後の列になっていた。
 
-**F3: ロックが外れてから画面への反映が走るまでの間に移動すると、古い反映がその移動を上書きする。** `mutateAsync` は query data の更新で resolve し、`finally` がロックを外す。`setTasks` を呼ぶ `useEffect` はその後の描画で走る。反例は 2 つある。
+**F3: ロックが外れてから画面への反映が走るまでの間に移動すると、古い反映がその移動を上書きする。** `mutateAsync` は query data の更新で resolve し、`finally` がロックを外す。`setTasks` を呼ぶ `useEffect` はその後の描画で走る。修正前の反例は 2 つあった。
 
 - `savingBoardShowsTarget`（8 状態）: 1 回目の保存が終わってロックが外れる。反映の前に 2 回目の移動をする。続いて走った 1 回目の反映が、2 回目の楽観的な移動を消す。表示は 2 回目の保存の後の再取得で正しくなる
 - `quiescentBoardMatchesServer`・`unlockedBoardMatchesServer`（16 状態）: 同じ隙にもう一度移動し、その保存が失敗する。巻き戻しが、反映前の古い列を控えていたため、反映で正しくなったボードを古い列で上書きする。F1 と同じ根本原因が、取得の失敗なしに起きる
 
-F3 は handler の水準の手順であり、利用者が画面操作で起こせるかは確かめていない。モデルの `move` は handler の `statusChangeLock` だけを見る。画面では、保存中は選択欄とグリップが `updateTaskStatus.isPending` で無効になり、この無効化はモデルに無い。`isPending` が false になる描画と、反映の `useEffect` の前後関係は確かめていない。後者が先に走るなら、画面からは隙に入れない。
+F3 は handler の水準の手順であり、修正前のコードで利用者が画面操作から起こせたかは確かめていない。モデルの `move` は handler のロック（修正前は `statusChangeLock`）だけを見る。修正前の画面では、保存中は選択欄とグリップが `updateTaskStatus.isPending` で無効になり、この無効化はモデルに無い。`isPending` が false になる描画と、反映の `useEffect` の前後関係は確かめていない。後者が先に走るなら、画面からは隙に入れない。下の修正は、画面から入れるかどうかに関わらず handler の水準で F3 の反例を消す。
 
-どれも product code はまだ変えていない。`onError` で一覧を invalidate するだけでは F1 は直らない。巻き戻しは `catch` で走り、`mutateAsync` の reject は `onError` の完了を待つ。そのため、再取得で正しくなったボードを巻き戻しがまた上書きする。直したら、`check.sh` の `expectations` で対応する組の期待値を `pass` に変える。
+修正は次の 4 点である。
+
+- `useUpdateTaskStatus` の一覧の取り直しを `onSettled` に移し、失敗の応答でも取り直す（F2）
+- 失敗時は、控えた `task.status` ではなく、取り直した query data にあるそのタスクの列へ戻す（F1、F3 の 16 状態の反例）
+- 保存中の移動を store の `pendingMove` に控え、`setTasks` はそれを query data の上に重ねて反映する。`finishMove` で外す（F3 の 8 状態の反例）
+- `finishMove` は成功時も、取り直した query data の列を置く。取り直せていない（失敗・保留・非表示）ときだけ移動先の列を残す
+
+`onError` で一覧を invalidate するだけでは F1 は直らない。`mutateAsync` の reject は取り直しの完了を待ってから `catch` に来るので、控えた古い列で戻すと、取り直しで正しくなったボードを上書きする。警告の文言は「サーバーの最新の状態を表示しています。」に変えた。F2 では移動後の列が表示されるので、「元の状態に戻しました」は事実と違うためである。
 
 ## 変更が対象に触れるかの判断
 
@@ -74,10 +83,10 @@ F3 は handler の水準の手順であり、利用者が画面操作で起こ�
 
 | ファイル | 関数・箇所 | モデルの対応 |
 | --- | --- | --- |
-| `apps/web/src/features/tasks/components/KanbanBoard.tsx` | `handleStatusChange`・`handleDragEnd`・`statusChangeLock` | `move`・`responseError`・`lock` |
+| `apps/web/src/features/tasks/components/KanbanBoard.tsx` | `handleStatusChange`・`handleDragEnd` | `move`・`responseError`・`finishMoves` |
 | `apps/web/src/features/tasks/components/TaskCard.tsx` | `TaskStatusSelect` の `onChange` | `move` |
-| `apps/web/src/features/tasks/stores/kanban.store.ts` | `moveTask`・`setTasks` | `board` の更新 |
-| `apps/web/src/features/tasks/api/mutations.ts` | `useUpdateTaskStatus` の `onSuccess` | `responseOk` |
+| `apps/web/src/features/tasks/stores/kanban.store.ts` | `startMove`（`pendingMove` による排他）・`finishMove`・`setTasks`（`pendingMove` を重ねる） | `lock`・`move`・`finishMoves`・`overlay` |
+| `apps/web/src/features/tasks/api/mutations.ts` | `useUpdateTaskStatus` の `onSettled` | `responseOk`・`responseError` |
 | `apps/web/src/features/tasks/api/queries.ts` | `useTasks` | `fetch`・`cache` |
 | `apps/web/src/routes/_authenticated/tasks/route.tsx` | `useEffect` の `setTasks`・`isError` の警告 | `syncBoard`・`effectPending`・`loadError` |
 | `apps/web/src/lib/queryClient.ts` | `retry`・`staleTime` | `fetchFail`・`backgroundFetch` |
@@ -98,10 +107,11 @@ F3 は handler の水準の手順であり、利用者が画面操作で起こ�
 - タスク 2 件・状態 3 種の全状態を検査する。タスク 3 件での検査は、画面への反映を分ける前の TLA+ のモデルで `reliable` と `lockCheck` に当たる構成について行っただけで、今のモデルでは行っていない
 - 書き手はこの画面 1 つだけ。他の利用者の同時編集はモデルに無い
 - タスクは status だけを持つ。`setTasks` は query data の参照が変わると、status 以外の項目だけが変わった取得でも store を置き換え、保存中の楽観的な移動を一時的に戻す。書き手が 1 人なら、status 以外が変わるのは保存中にタスクを作成した場合に限られる。タスク作成はモデルに無いので、この経路は検査していない
-- ロックは `KanbanBoard` のインスタンスごとの `useRef` である。保存中に画面を離れて戻ると、新しいインスタンスのロックは外れた状態で始まり、古い PATCH が終わる前に次の移動を送れる。モデルは 1 回のマウントの間だけを扱うので、`atMostOneSave` はマウントをまたぐと保証しない。この重なりが実害を生むかは確かめていない仮説である
-- 保存中に選択欄とグリップを無効にする UI（`isStatusChangePending`）はモデルに無い。`atMostOneSave` は、この UI が無くても handler の `statusChangeLock` だけで成り立つ。一方、F3 の反例はこの UI を通らない手順なので、画面操作で起きるかは未確認である
+- ロックは store の `pendingMove` で、ボードの再マウントをまたいで残る。モデルはマウントを区別しないので、この共有はモデルの `lock` がそのまま表す。以前はインスタンスごとの `useRef` で、保存中に画面を離れて戻ると次の移動を送れた。そのとき古い保存の失敗処理が、新しい移動のタスクを巻き戻していた
+- 保存中に選択欄とグリップを無効にする UI（`isStatusChangePending`）はモデルに無い。`atMostOneSave` は、この UI が無くても `startMove` の確認だけで成り立つ。一方、F3 の反例はこの UI を通らない手順なので、修正前のコードで画面操作から起きたかは未確認である
+- 保存中に他の利用者が同じタスクを変えると、成功時の `finishMove` は取り直した一覧の列を置く。他の書き手はモデルに無いので、この経路は単体テストだけで確かめている
 - ダッシュボードの invalidate、タスク作成フォームはモデルに無い
 
 ## 同期した commit
 
-`cae6c0d`（2026-11-29）。上の表のファイルについて、この commit でモデルとの対応を確かめた。表のファイルがこの commit より後に変わっていたら、`git log cae6c0d..HEAD -- <表のファイル>` で差分を読み、モデルを見直す。見直してから、この行の commit を進める。
+`1a86376`（2026-11-30、#138 レビュー指摘の修正）。上の表のファイルについて、この commit でモデルとの対応を確かめた。表のファイルがこの commit より後に変わっていたら、`git log 1a86376..HEAD -- <表のファイル>` で差分を読み、モデルを見直す。見直してから、この行の commit を進める。

@@ -62,7 +62,8 @@ export function useUpdateTaskStatus() {
         method: 'PATCH',
         body: JSON.stringify({ status }),
       }),
-    onSuccess: async () => {
+    // 失敗として届いてもサーバーでは保存済みのことがあるので、成否によらず取り直す
+    onSettled: async () => {
       await queryClient.invalidateQueries({ queryKey: dashboardKeys.all })
       await queryClient.invalidateQueries({ queryKey: taskKeys.all })
     },

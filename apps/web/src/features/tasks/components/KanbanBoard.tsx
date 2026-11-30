@@ -11,9 +11,11 @@ import {
   useSensor,
   useSensors,
 } from '@dnd-kit/core'
+import { useQueryClient } from '@tanstack/react-query'
 import { useMemo, useRef, useState } from 'react'
 
 import { useCreateTask, useUpdateTaskStatus } from '@/features/tasks/api/mutations'
+import { taskKeys } from '@/features/tasks/api/queries'
 import { KanbanColumn } from '@/features/tasks/components/KanbanColumn'
 import { TaskCard } from '@/features/tasks/components/TaskCard'
 import { TaskForm } from '@/features/tasks/components/TaskForm'
@@ -46,15 +48,18 @@ function getTaskStatus(tasks: Task[], id: UniqueIdentifier): TaskStatus | null {
 }
 
 export function KanbanBoard() {
-  const { canEdit } = useOrganization()
+  const { canEdit, organization } = useOrganization()
+  const queryClient = useQueryClient()
   const tasks = useKanbanStore((state) => state.tasks)
   const activeTaskId = useKanbanStore((state) => state.activeTaskId)
   const setActiveTaskId = useKanbanStore((state) => state.setActiveTaskId)
-  const moveTask = useKanbanStore((state) => state.moveTask)
+  const startMove = useKanbanStore((state) => state.startMove)
+  const finishMove = useKanbanStore((state) => state.finishMove)
+  const isMovePending = useKanbanStore((state) => state.pendingMove !== null)
   const createTask = useCreateTask()
   const updateTaskStatus = useUpdateTaskStatus()
   const [newTaskStatus, setNewTaskStatus] = useState<TaskStatus | null>(null)
-  const statusChangeLock = useRef(false)
+  const [failureRefetched, setFailureRefetched] = useState(true)
   const createSession = useRef(0)
   const sensors = useSensors(
     useSensor(PointerSensor, {
@@ -89,18 +94,25 @@ export function KanbanBoard() {
   const handleStatusChange = async (taskId: string, nextStatus: TaskStatus) => {
     const task = useKanbanStore.getState().tasks.find((item) => item.id === taskId)
 
-    if (!canEdit || statusChangeLock.current || task === undefined || task.status === nextStatus) {
+    if (!canEdit || task === undefined || task.status === nextStatus || !startMove(taskId, nextStatus)) {
       return
     }
 
-    statusChangeLock.current = true
-    moveTask(taskId, nextStatus)
+    let saved = false
     try {
       await updateTaskStatus.mutateAsync({ id: taskId, status: nextStatus })
+      saved = true
     } catch {
-      moveTask(taskId, task.status)
+      // 失敗は finally で取り直した一覧の列へ戻す
     } finally {
-      statusChangeLock.current = false
+      // 保存中に重ねていた列の下に、取り直した一覧の列がある。移動前に控えた列は再取得より古いことがある
+      const listQuery = queryClient.getQueryState<Task[]>(taskKeys.list(organization.id))
+      const latest = listQuery?.data?.find((item) => item.id === taskId)?.status
+      // 失敗・オフラインでの保留・非表示中で取り直せていないとき、query data は保存前の一覧のまま無効化が残る
+      const refetched = listQuery?.isInvalidated === false
+      const fallback = saved ? nextStatus : task.status
+      if (!saved) setFailureRefetched(refetched)
+      finishMove(taskId, latest === undefined || (saved && !refetched) ? fallback : latest)
     }
   }
 
@@ -131,7 +143,9 @@ export function KanbanBoard() {
     <Stack gap="md">
       {updateTaskStatus.isError ? (
         <Alert color="red" variant="light" role="alert">
-          タスクの状態を保存できませんでした。元の状態に戻しました。
+          {failureRefetched
+            ? 'タスクの状態を保存できませんでした。サーバーの最新の状態を表示しています。'
+            : 'タスクの状態を保存できませんでした。サーバーの最新の状態を取得できなかったため、表示が実際と異なる場合があります。ページを再読み込みしてください。'}
         </Alert>
       ) : null}
       <DndContext
@@ -147,7 +161,7 @@ export function KanbanBoard() {
               title={columnLabels[status]}
               status={status}
               tasks={tasksByStatus[status]}
-              isStatusChangePending={updateTaskStatus.isPending}
+              isStatusChangePending={isMovePending}
               onStatusChange={(taskId, nextStatus) => void handleStatusChange(taskId, nextStatus)}
               onAddTask={handleOpenCreate}
             />

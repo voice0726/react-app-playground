@@ -1,11 +1,11 @@
 // タスクボードの状態移動の保存（apps/web/src/features/tasks）のモデル。
 //
 // 対応するコード
-//   board     : stores/kanban.store.ts の tasks（moveTask / setTasks）
+//   board     : stores/kanban.store.ts の tasks（startMove / finishMove / setTasks）
 //   cache     : api/queries.ts の useTasks が持つ query data
 //   loadError : useTasks の isError。routes/_authenticated/tasks/route.tsx が
 //               「タスクを読み込めませんでした。」を出す
-//   lock      : components/KanbanBoard.tsx の statusChangeLock.current
+//   lock      : stores/kanban.store.ts の pendingMove が null でないこと（startMove が排他を取る）
 //   saves     : KanbanBoard.tsx handleStatusChange が発行した PATCH（api/mutations.ts useUpdateTaskStatus）
 //   fetch     : tasks 一覧の GET。TanStack Query は 1 query につき 1 本だけ取得を走らせる
 //   server    : バックエンドが保存している状態
@@ -42,10 +42,19 @@ module kanbanMove {
   // cache が変わり、useEffect の setTasks がまだ走っていない
   var effectPending: bool
 
-  // invalidateQueries の refetch が終わるか取り消されると mutateAsync が resolve し、finally が lock を外す
-  pure def settled(ss: Set[Save]): Set[Save] = ss.filter(s => s.phase != "refetching")
+  // onSettled の invalidateQueries を待っている保存。refetching は成功、rollingBack は失敗の応答を受けた後
+  pure def waitingRefetch(s: Save): bool = s.phase == "refetching" or s.phase == "rollingBack"
+  // invalidateQueries の refetch が終わるか取り消されると mutateAsync が settle し、finally が lock を外す
+  pure def settled(ss: Set[Save]): Set[Save] = ss.filter(s => not(waitingRefetch(s)))
   // 取得が終わった後の lock の値。refetch を待つ保存があれば、その保存の finally で lock は false になる
-  def lockAfterFetch(ss: Set[Save]): bool = if (ss.exists(s => s.phase == "refetching")) false else lock
+  def lockAfterFetch(ss: Set[Save]): bool = if (ss.exists(s => waitingRefetch(s))) false else lock
+  // finally の finishMove: 取り直した query data にあるそのタスクの列を置く。
+  // 取得に失敗したとき（fetchFail）は、成功した保存は移動先のまま、失敗した保存だけ query data の列へ戻す
+  pure def finishMoves(b: Board, c: Board, ss: Set[Save], refetched: bool): Board =
+    ss.fold(b, (acc, s) =>
+      if (s.phase == "rollingBack" or (refetched and s.phase == "refetching")) acc.set(s.task, c.get(s.task)) else acc)
+  // kanban.store.ts の setTasks: finishMove までの保存中の移動（pendingMove）を query data に重ねる
+  pure def overlay(c: Board, ss: Set[Save]): Board = ss.fold(c, (acc, s) => acc.set(s.task, s.to))
 
   action init = all {
     server' = INIT, cache' = INIT, board' = INIT,
@@ -54,10 +63,10 @@ module kanbanMove {
 
   // KanbanBoard.tsx handleStatusChange: 選択欄の onChange とドラッグの onDragEnd の両方がここに来る
   action move(t: str, target: str): bool = all {
-    not(lock),                     // statusChangeLock.current の確認
+    not(lock),                     // startMove が pendingMove を確かめる
     board.get(t) != target,      // task.status === nextStatus なら何もしない
     lock' = true,
-    board' = board.set(t, target), // moveTask による楽観的更新
+    board' = board.set(t, target), // startMove による楽観的更新
     saves' = saves.union(Set({ task: t, to: target, from: board.get(t), phase: "sent" })),
     server' = server, cache' = cache, loadError' = loadError, fetch' = fetch, effectPending' = effectPending,
   }
@@ -76,8 +85,8 @@ module kanbanMove {
     effectPending' = effectPending,
   }
 
-  // useUpdateTaskStatus の onSuccess: invalidateQueries は実行中の取得を取り消して取り直す。
-  // 取り消された取得を待っていた別の保存は、その時点で resolve する
+  // useUpdateTaskStatus の onSettled（成功時）: invalidateQueries は実行中の取得を取り消して取り直す。
+  // 取り消された取得を待っていた別の保存は、その時点で settle する
   action responseOk(s: Save): bool = all {
     s.phase == "applied",
     saves' = settled(saves.exclude(Set(s))).union(Set({ ...s, phase: "refetching" })),
@@ -85,13 +94,13 @@ module kanbanMove {
     server' = server, cache' = cache, loadError' = loadError, board' = board, lock' = lock, effectPending' = effectPending,
   }
 
-  // mutateAsync が reject: catch で moveTask(taskId, task.status)、finally で lock を外す
+  // useUpdateTaskStatus の onSettled（失敗時）: 成功時と同じく取り直す。mutateAsync の reject は
+  // この取得の終わりを待つので、catch の巻き戻しは fetchResolve / fetchFail の一歩で起きる
   action responseError(s: Save): bool = all {
     s.phase == "rejected" or (LOST_RESPONSE and s.phase == "applied"),
-    board' = board.set(s.task, s.from),
-    lock' = false,
-    saves' = saves.exclude(Set(s)),
-    server' = server, cache' = cache, loadError' = loadError, fetch' = fetch, effectPending' = effectPending,
+    saves' = settled(saves.exclude(Set(s))).union(Set({ ...s, phase: "rollingBack" })),
+    fetch' = { state: "sent", snap: fetch.snap },
+    server' = server, cache' = cache, loadError' = loadError, board' = board, lock' = lock, effectPending' = effectPending,
   }
 
   // フォーカス・再マウント時の refetch。実行中の取得があればそれを共有する（cancelRefetch: false）
@@ -114,7 +123,7 @@ module kanbanMove {
     fetch.state == "read",
     if (fetch.snap != cache) all { cache' = fetch.snap, effectPending' = true }
     else all { cache' = cache, effectPending' = effectPending },
-    board' = board,
+    board' = finishMoves(board, fetch.snap, saves, true),
     loadError' = false,
     fetch' = IDLE,
     saves' = settled(saves),
@@ -122,10 +131,10 @@ module kanbanMove {
     server' = server,
   }
 
-  // route.tsx の useEffect -> setTasks(data)。描画の後に、その時点の query data で board を置き換える
+  // route.tsx の useEffect -> setTasks(data)。描画の後に、その時点の query data に保存中の移動を重ねて board を置き換える
   action syncBoard: bool = all {
     effectPending,
-    board' = cache,
+    board' = overlay(cache, saves),
     effectPending' = false,
     server' = server, cache' = cache, loadError' = loadError, lock' = lock, saves' = saves, fetch' = fetch,
   }
@@ -138,7 +147,8 @@ module kanbanMove {
     fetch' = IDLE,
     saves' = settled(saves),
     lock' = lockAfterFetch(saves),
-    server' = server, cache' = cache, board' = board, effectPending' = effectPending,
+    board' = finishMoves(board, cache, saves, false),
+    server' = server, cache' = cache, effectPending' = effectPending,
   }
 
   action step = any {
