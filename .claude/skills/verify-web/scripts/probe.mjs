@@ -10,8 +10,13 @@ try {
   await page.getByRole('heading', { name: 'ダッシュボード' }).waitFor({ timeout: 15000 })
   const controlled = await page.evaluate(() => navigator.serviceWorker.controller !== null)
   if (!controlled) throw new Error('MSW service worker does not control the page')
-  const counts = await page.getByRole('heading', { level: 3 }).filter({ hasText: /^\d+$/ }).allTextContents()
-  console.log(`info dashboard counts ${counts.join(',')} (seed: 10,15,8,10)`)
+  // MSW のシードの件数。ページの読み込みごとに初期化されるので、毎回この値になる
+  const seed = '10,15,8,10'
+  const numbers = page.getByRole('heading', { level: 3 }).filter({ hasText: /^\d+$/ })
+  await numbers.nth(3).waitFor({ timeout: 15000 })
+  const counts = (await numbers.allTextContents()).join(',')
+  if (counts !== seed) throw new Error(`dashboard counts ${counts} do not match the MSW seed ${seed}`)
+  console.log(`info dashboard counts ${counts} match the MSW seed`)
 } catch (error) {
   console.error(`probe: ${error instanceof Error ? error.message : String(error)}`)
   process.exitCode = 1

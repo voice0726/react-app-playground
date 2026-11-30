@@ -35,6 +35,8 @@ formal/kanban-move/check.sh
 
 `verify` は実行のたびに、Apalache が同梱する protobuf についての脆弱性警告を出す。検査の結果には関係しない。警告は消さずに残している。
 
+`verify` は実行中に Apalache のサーバーをポート 8822 で開く。別の worktree の検査と同時に走らせると `Address already in use` で失敗し、`check.sh` はその組を `error` と出す。`error` の組は、他の検査が終わってから流し直す。
+
 ## 反例の読み方
 
 pstack の `/statechart` は Quint に対応していない。`quint compile --target tlaplus` の出力も、Apalache 専用のモジュールに依存し性質の定義を落とすので、`/statechart` には渡せない（2026-11-29 に確認）。反例は次の 2 つで読む。

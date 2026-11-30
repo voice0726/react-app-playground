@@ -2,7 +2,7 @@
 // journey.mjs は `export default async ({ page, expect, shot, aria, note }) => {}` を返す。
 // 証跡は <run-dir>/artifacts/<label>/ に書く（screenshot・ARIA snapshot・API 通信・console エラー・trace）。
 import { chromium, expect } from '@playwright/test'
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -11,10 +11,17 @@ if (!runDir || !journeyPath || !label) {
   console.error('usage: node drive.mjs <run-dir> <journey.mjs> <label>')
   process.exit(2)
 }
-const env = Object.fromEntries(
-  readFileSync(join(runDir, 'state', 'env'), 'utf8').trim().split('\n').map((line) => line.split(/=(.*)/s).slice(0, 2)),
-)
+// state/env は bash の %q で書かれている。URL は引用の要らない文字だけなので、そのまま読める
+const url = readFileSync(join(runDir, 'state', 'env'), 'utf8').match(/^URL=(.*)$/m)?.[1]
+if (!url) {
+  console.error(`URL not found in ${join(runDir, 'state', 'env')}`)
+  process.exit(2)
+}
 const out = resolve(runDir, 'artifacts', label)
+if (existsSync(out)) {
+  console.error(`artifacts/${label} already exists; use a new label so evidence from runs does not mix`)
+  process.exit(2)
+}
 mkdirSync(out, { recursive: true })
 const network = join(out, 'network.jsonl')
 const consoleLog = join(out, 'console-errors.txt')
@@ -22,7 +29,7 @@ writeFileSync(network, '')
 writeFileSync(consoleLog, '')
 
 const browser = await chromium.launch()
-const context = await browser.newContext({ baseURL: env.URL, locale: 'ja-JP', viewport: { width: 1440, height: 1000 } })
+const context = await browser.newContext({ baseURL: url, locale: 'ja-JP', viewport: { width: 1440, height: 1000 } })
 await context.tracing.start({ screenshots: true, snapshots: true })
 const page = await context.newPage()
 page.on('response', (response) => {
