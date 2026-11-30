@@ -9,3 +9,5 @@ test-results
 **/src/routeTree.gen.ts
 tests/fixtures/*.json
 .codex/hooks.json
+.verify-web/
+_apalache-out/
