@@ -64,7 +64,7 @@ pstack の `/statechart` は Quint に対応していない。`quint compile --t
 - `savingBoardShowsTarget`（8 状態）: 1 回目の保存が終わってロックが外れる。反映の前に 2 回目の移動をする。続いて走った 1 回目の反映が、2 回目の楽観的な移動を消す。表示は 2 回目の保存の後の再取得で正しくなる
 - `quiescentBoardMatchesServer`・`unlockedBoardMatchesServer`（16 状態）: 同じ隙にもう一度移動し、その保存が失敗する。巻き戻しが、反映前の古い列を控えていたため、反映で正しくなったボードを古い列で上書きする。F1 と同じ根本原因が、取得の失敗なしに起きる
 
-利用者の操作がこの隙に入る必要がある。TanStack Query は購読者への通知を後のタスクで行う。そのため隙は数ミリ秒あると考えられるが、実機での幅は確かめていない仮説である。
+F3 は handler の水準の手順であり、利用者が画面操作で起こせるかは確かめていない。モデルの `move` は handler の `statusChangeLock` だけを見る。画面では、保存中は選択欄とグリップが `updateTaskStatus.isPending` で無効になり、この無効化はモデルに無い。`isPending` が false になる描画と、反映の `useEffect` の前後関係は確かめていない。後者が先に走るなら、画面からは隙に入れない。
 
 どれも product code はまだ変えていない。`onError` で一覧を invalidate するだけでは F1 は直らない。巻き戻しは `catch` で走り、`mutateAsync` の reject は `onError` の完了を待つ。そのため、再取得で正しくなったボードを巻き戻しがまた上書きする。直したら、`check.sh` の `expectations` で対応する組の期待値を `pass` に変える。
 
@@ -99,7 +99,7 @@ pstack の `/statechart` は Quint に対応していない。`quint compile --t
 - 書き手はこの画面 1 つだけ。他の利用者の同時編集はモデルに無い
 - タスクは status だけを持つ。`setTasks` は query data の参照が変わると、status 以外の項目だけが変わった取得でも store を置き換え、保存中の楽観的な移動を一時的に戻す。書き手が 1 人なら、status 以外が変わるのは保存中にタスクを作成した場合に限られる。タスク作成はモデルに無いので、この経路は検査していない
 - ロックは `KanbanBoard` のインスタンスごとの `useRef` である。保存中に画面を離れて戻ると、新しいインスタンスのロックは外れた状態で始まり、古い PATCH が終わる前に次の移動を送れる。モデルは 1 回のマウントの間だけを扱うので、`atMostOneSave` はマウントをまたぐと保証しない。この重なりが実害を生むかは確かめていない仮説である
-- 保存中に選択欄とグリップを無効にする UI（`isStatusChangePending`）はモデルに無い。ロックは handler の `statusChangeLock` だけで成り立つことを確かめている
+- 保存中に選択欄とグリップを無効にする UI（`isStatusChangePending`）はモデルに無い。`atMostOneSave` は、この UI が無くても handler の `statusChangeLock` だけで成り立つ。一方、F3 の反例はこの UI を通らない手順なので、画面操作で起きるかは未確認である
 - ダッシュボードの invalidate、タスク作成フォームはモデルに無い
 
 ## 同期した commit
