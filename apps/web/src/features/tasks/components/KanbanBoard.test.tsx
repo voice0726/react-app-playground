@@ -171,6 +171,30 @@ describe('KanbanBoard', () => {
     expect(backend.get().find((task) => task.id === 'task-a')?.status).toBe('IN_PROGRESS')
   })
 
+  it('asks for a reload instead of claiming the latest state when the refetch after a failed save also fails', async () => {
+    const backend = serverTasks(tasks)
+    let listFails = false
+    server.use(
+      http.get('*/api/tasks', () => (listFails ? new HttpResponse(null, { status: 500 }) : HttpResponse.json(backend.get()))),
+      http.patch('*/api/tasks/:id', async ({ params, request }) => {
+        const body = await request.json() as { status: TaskStatus }
+        backend.set(String(params.id), body.status)
+        listFails = true
+        return new HttpResponse(null, { status: 504 })
+      }),
+    )
+    renderBoard(<SyncedBoard />)
+    await screen.findByRole('combobox', { name: 'Task A を移動' })
+
+    await chooseStatus('Task A', 'IN_PROGRESS')
+
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toContain('最新の状態を取得できなかった')
+    expect(alert.textContent).toContain('ページを再読み込みしてください')
+    expect(alert.textContent).not.toContain('最新の状態を表示しています')
+    expect(boardStatus('task-a')).toBe('TODO')
+  })
+
   it('keeps moves exclusive across a remount and rolls back only the failed task', async () => {
     const backend = serverTasks([tasks[0]!, { ...tasks[1]!, status: 'IN_PROGRESS' }])
     let patchCount = 0

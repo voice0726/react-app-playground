@@ -59,6 +59,7 @@ export function KanbanBoard() {
   const createTask = useCreateTask()
   const updateTaskStatus = useUpdateTaskStatus()
   const [newTaskStatus, setNewTaskStatus] = useState<TaskStatus | null>(null)
+  const [failureRefetched, setFailureRefetched] = useState(true)
   const createSession = useRef(0)
   const sensors = useSensors(
     useSensor(PointerSensor, {
@@ -110,6 +111,7 @@ export function KanbanBoard() {
       // 失敗・オフラインでの保留・非表示中で取り直せていないとき、query data は保存前の一覧のまま無効化が残る
       const refetched = listQuery?.isInvalidated === false
       const fallback = saved ? nextStatus : task.status
+      if (!saved) setFailureRefetched(refetched)
       finishMove(taskId, latest === undefined || (saved && !refetched) ? fallback : latest)
     }
   }
@@ -141,7 +143,9 @@ export function KanbanBoard() {
     <Stack gap="md">
       {updateTaskStatus.isError ? (
         <Alert color="red" variant="light" role="alert">
-          タスクの状態を保存できませんでした。サーバーの最新の状態を表示しています。
+          {failureRefetched
+            ? 'タスクの状態を保存できませんでした。サーバーの最新の状態を表示しています。'
+            : 'タスクの状態を保存できませんでした。サーバーの最新の状態を取得できなかったため、表示が実際と異なる場合があります。ページを再読み込みしてください。'}
         </Alert>
       ) : null}
       <DndContext

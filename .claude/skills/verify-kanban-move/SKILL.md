@@ -73,7 +73,7 @@ pstack の `/statechart` は Quint に対応していない。`quint compile --t
 - `useUpdateTaskStatus` の一覧の取り直しを `onSettled` に移し、失敗の応答でも取り直す（F2）
 - 失敗時は、控えた `task.status` ではなく、取り直した query data にあるそのタスクの列へ戻す（F1、F3 の 16 状態の反例）
 - 保存中の移動を store の `pendingMove` に控え、`setTasks` はそれを query data の上に重ねて反映する。`finishMove` で外す（F3 の 8 状態の反例）
-- `finishMove` は成功時も、取り直した query data の列を置く。取得に失敗したときだけ移動先の列を残す
+- `finishMove` は成功時も、取り直した query data の列を置く。取り直せていない（失敗・保留・非表示）ときだけ移動先の列を残す
 
 `onError` で一覧を invalidate するだけでは F1 は直らない。`mutateAsync` の reject は取り直しの完了を待ってから `catch` に来るので、控えた古い列で戻すと、取り直しで正しくなったボードを上書きする。警告の文言は「サーバーの最新の状態を表示しています。」に変えた。F2 では移動後の列が表示されるので、「元の状態に戻しました」は事実と違うためである。
 
