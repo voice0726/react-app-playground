@@ -107,9 +107,10 @@ export function KanbanBoard() {
       // 保存中に重ねていた列の下に、取り直した一覧の列がある。移動前に控えた列は再取得より古いことがある
       const listQuery = queryClient.getQueryState<Task[]>(taskKeys.list(organization.id))
       const latest = listQuery?.data?.find((item) => item.id === taskId)?.status
-      const refetchFailed = listQuery?.status === 'error'
+      // 失敗・オフラインでの保留・非表示中で取り直せていないとき、query data は保存前の一覧のまま無効化が残る
+      const refetched = listQuery?.isInvalidated === false
       const fallback = saved ? nextStatus : task.status
-      finishMove(taskId, latest === undefined || (saved && refetchFailed) ? fallback : latest)
+      finishMove(taskId, latest === undefined || (saved && !refetched) ? fallback : latest)
     }
   }
 

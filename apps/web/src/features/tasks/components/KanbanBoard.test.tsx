@@ -1,6 +1,6 @@
 import { TestOrganization } from '@/test/organization'
 import { MantineProvider } from '@mantine/core'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { delay, HttpResponse, http } from 'msw'
 import { useEffect, useState } from 'react'
@@ -78,6 +78,7 @@ beforeEach(() => useKanbanStore.setState({ tasks, activeTaskId: null, pendingMov
 afterEach(() => {
   cleanup()
   server.resetHandlers()
+  onlineManager.setOnline(true)
 })
 
 describe('KanbanBoard', () => {
@@ -234,6 +235,40 @@ describe('KanbanBoard', () => {
     respond()
     await waitFor(() => expect(boardStatus('task-a')).toBe('IN_PROGRESS'))
     expect(useKanbanStore.getState().pendingMove).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('keeps a saved move while the refetch after the save is paused offline', async () => {
+    const backend = serverTasks(tasks)
+    let patchStarted = false
+    let respond!: () => void
+    const patchGate = new Promise<void>((resolve) => {
+      respond = resolve
+    })
+    server.use(
+      http.get('*/api/tasks', () => HttpResponse.json(backend.get())),
+      http.patch('*/api/tasks/:id', async ({ params, request }) => {
+        const body = await request.json() as { status: TaskStatus }
+        backend.set(String(params.id), body.status)
+        patchStarted = true
+        await patchGate
+        return HttpResponse.json({ ...tasks[0], id: String(params.id), status: body.status })
+      }),
+    )
+    const { queryClient } = renderBoard(<SyncedBoard />)
+    await screen.findByRole('combobox', { name: 'Task A を移動' })
+
+    await chooseStatus('Task A', 'DONE')
+    await waitFor(() => expect(patchStarted).toBe(true))
+    onlineManager.setOnline(false)
+    respond()
+    await waitFor(() => expect(useKanbanStore.getState().pendingMove).toBeNull())
+    expect(queryClient.getQueryCache().findAll({ queryKey: ['tasks'] }).map((query) => query.state.fetchStatus)).toContain('paused')
+    expect(boardStatus('task-a')).toBe('DONE')
+
+    onlineManager.setOnline(true)
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0))
+    expect(boardStatus('task-a')).toBe('DONE')
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
