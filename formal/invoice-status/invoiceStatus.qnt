@@ -18,8 +18,9 @@
 //             viewKey（ページ・並び・検索・期限超過）が変わるか、一覧を離れると false になる
 // latest は requestGeneration が最新であること、mountCur は一覧の useMutation が同じマウントであること（isPending の元）。
 //
-// mutateAsync は onSuccess の invalidateQueries（active な query の取り直し）を待ってから resolve する。
-// そのため成功の応答を受けた要求は refetching になり、待っている取得（waitOn）が全部終わる一歩で settle する。
+// mutateAsync は onSettled の invalidateQueries（active な query の取り直し）を待ってから resolve・reject する。
+// そのため応答を受けた要求は、成功でも失敗でも refetching になり、待っている取得（waitOn）が全部終わる一歩で settle する。
+// outcome は応答の種類（ok: 成功、rejected: 409・404、lost: 通信の失敗）、applied はサーバーで保存済みかを表す。
 // 取得は 1 query につき 1 本で、sent（送信済み）→ read（サーバーの値を読んだ）→ resolve（query data に反映）と進む。
 module invoiceStatus {
   // true: 応答が失敗として届くことを許す。サーバーに届かなかった場合と、保存した後に応答だけ失われた場合の両方
@@ -29,11 +30,13 @@ module invoiceStatus {
   // true: 遷移ボタンが pending の間は押せない（Mantine Button の loading が disabled にする）。
   // false にすると、requestGeneration だけで重なった要求を正しく扱えるかを見る
   const UI_GUARD: bool
+  // 1 回の実行で起きる失敗（応答の失敗と取得の失敗の合計）の上限。状態空間を小さくするため
+  const MAX_FAULTS: int
 
   type Statuses = str -> str
   type Req = {
     kind: str, ids: Set[str], from: str, to: str, phase: str, waitOn: Set[str],
-    cur: bool, latest: bool, mountCur: bool,
+    cur: bool, latest: bool, mountCur: bool, outcome: str, applied: bool,
   }
   type ListQ = { cache: Statuses, fetch: str, snap: Statuses, error: bool, stale: bool }
   type DetailQ = { cache: str, fetch: str, snap: str, error: bool, stale: bool }
@@ -44,14 +47,15 @@ module invoiceStatus {
   type AdvUi = { error: bool, pending: bool, errorApplied: bool }
   type St = {
     server: Statuses, screen: str, lq: ListQ, dq: DetailQ, bulk: BulkUi, adv: AdvUi, reqs: Set[Req],
-    badStep: bool, silentBulkFailure: bool,
+    badStep: bool, silentBulkFailure: bool, faults: int, issued: int,
   }
 
   // i1 は詳細画面で開く請求書。キャンセル（編集フォームからの変更）はモデルに無い
   pure val INVOICES = Set("i1", "i2")
   pure val DETAIL = "i1"
-  // 同時に処理中の要求の上限（状態空間を有限にするため）
+  // 同時に処理中の要求の上限と、1 回の実行で送る要求の総数の上限（状態空間を小さくするため）
   pure val MAX_REQS = 2
+  pure val MAX_ISSUED = 3
   pure val INIT_SERVER: Statuses = Map("i1" -> "draft", "i2" -> "draft")
   pure val EMPTY_BULK: BulkUi = {
     sel: Set(), dialog: false, dIds: Set(), dFrom: "none", dTo: "none", result: "none", resultApplied: false,
@@ -62,7 +66,7 @@ module invoiceStatus {
     lq: { cache: INIT_SERVER, fetch: "idle", snap: INIT_SERVER, error: false, stale: false },
     dq: { cache: "draft", fetch: "idle", snap: "draft", error: false, stale: false },
     bulk: EMPTY_BULK, adv: EMPTY_ADV, reqs: Set(),
-    badStep: false, silentBulkFailure: false,
+    badStep: false, silentBulkFailure: false, faults: 0, issued: 0,
   }
 
   var st: St
@@ -84,17 +88,28 @@ module invoiceStatus {
   // 一覧の useMutation の isPending
   pure def bulkPendingHere(s: St): bool = s.reqs.exists(r => r.kind == "bulk" and r.mountCur)
 
-  // q の取得が終わるか取り消されて、invalidateQueries の待ちから q が外れる。待ちが空になった要求は mutateAsync が resolve する。
-  // advance: finally の setPending(false)（世代が最新のときだけ）。bulk: 選択を外し成功のメッセージを出す（visitId が同じときだけ）
+  // q の取得が終わるか取り消されて、invalidateQueries の待ちから q が外れる。待ちが空になった要求は mutateAsync が resolve・reject する。
+  // advance: 失敗なら catch の setError(true)、finally の setPending(false)。どちらも世代が最新のときだけ。
+  // bulk: visitId が同じときだけ反映する。成功と 409・404 は選択を外す。メッセージは成功・失敗・通信の失敗（保存されたか不明）の 3 種
   pure def settleWaiters(s: St, q: str): St = {
     pure val reqs1 = s.reqs.map(r => if (r.phase == "refetching") { ...r, waitOn: r.waitOn.exclude(Set(q)) } else r)
     pure val done = reqs1.filter(r => r.phase == "refetching" and r.waitOn == Set())
+    pure val advDone = done.filter(r => r.kind == "advance" and r.cur and r.latest)
+    pure val bulkDone = done.filter(r => r.kind == "bulk" and r.cur)
     {
       ...s,
       reqs: reqs1.exclude(done),
-      adv: if (done.exists(r => r.kind == "advance" and r.cur and r.latest)) { ...s.adv, pending: false } else s.adv,
-      bulk: if (done.exists(r => r.kind == "bulk" and r.cur)) { ...s.bulk, sel: Set(), result: "success", resultApplied: false }
+      adv: if (advDone.exists(r => r.outcome != "ok"))
+             { error: true, pending: false, errorApplied: advDone.exists(r => r.applied) }
+           else if (advDone != Set()) { ...s.adv, pending: false }
+           else s.adv,
+      bulk: if (bulkDone.exists(r => r.outcome == "ok")) { ...s.bulk, sel: Set(), result: "success", resultApplied: false }
+            else if (bulkDone.exists(r => r.outcome == "rejected"))
+              { ...s.bulk, sel: Set(), result: "error", resultApplied: bulkDone.exists(r => r.applied) }
+            else if (bulkDone != Set()) { ...s.bulk, result: "unknown", resultApplied: false }
             else s.bulk,
+      silentBulkFailure: s.silentBulkFailure or
+        done.exists(r => r.kind == "bulk" and not(r.cur) and r.outcome != "ok" and r.ids.exists(i => s.server.get(i) == r.from)),
     }
   }
 
@@ -166,10 +181,12 @@ module invoiceStatus {
     st.bulk.dialog,
     if (st.bulk.dIds == st.bulk.sel) all {
       st.reqs.size() < MAX_REQS,
+      st.issued < MAX_ISSUED,
       st' = { ...st,
+        issued: st.issued + 1,
         bulk: { ...st.bulk, dialog: false, result: "none", resultApplied: false },
         reqs: st.reqs.union(Set({ kind: "bulk", ids: st.bulk.dIds, from: st.bulk.dFrom, to: st.bulk.dTo, phase: "sent",
-                                  waitOn: Set(), cur: true, latest: true, mountCur: true })),
+                                  waitOn: Set(), cur: true, latest: true, mountCur: true, outcome: "none", applied: false })),
       },
     } else st' = { ...st, bulk: { ...st.bulk, dialog: false } },
   }
@@ -191,11 +208,13 @@ module invoiceStatus {
     nextStatus(st.dq.cache) != "none",
     UI_GUARD implies not(st.adv.pending),
     st.reqs.size() < MAX_REQS,
+    st.issued < MAX_ISSUED,
     st' = { ...st,
+      issued: st.issued + 1,
       adv: { error: false, pending: true, errorApplied: false },
       reqs: st.reqs.map(r => if (r.kind == "advance") { ...r, latest: false } else r)
               .union(Set({ kind: "advance", ids: Set(DETAIL), from: st.dq.cache, to: nextStatus(st.dq.cache), phase: "sent",
-                           waitOn: Set(), cur: true, latest: true, mountCur: false })),
+                           waitOn: Set(), cur: true, latest: true, mountCur: false, outcome: "none", applied: false })),
     },
   }
 
@@ -239,27 +258,21 @@ module invoiceStatus {
 
   // ---- 応答 ----
 
-  // 成功の応答: onSuccess の invalidateQueries を待つ
+  // 成功の応答: onSettled の invalidateQueries を待つ
   action responseOk(r: Req): bool = all {
     r.phase == "applied",
     val s1 = invalidateAll({ ...st, reqs: st.reqs.exclude(Set(r)) })
-    st' = { ...s1, reqs: s1.reqs.union(Set({ ...r, phase: "refetching", waitOn: activeQueries(st) })) },
+    st' = { ...s1, reqs: s1.reqs.union(Set({ ...r, phase: "refetching", waitOn: activeQueries(st), outcome: "ok", applied: true })) },
   }
 
-  // 失敗の応答。rejected は 409（一括では 404 も）、それ以外は通信の失敗
+  // 失敗の応答: 成功と同じく onSettled の invalidateQueries を待つ。rejected は 409（一括では 404 も）、それ以外は通信の失敗
   action responseError(r: Req): bool = all {
-    r.phase == "rejected" or (NETWORK_FAILURES and (r.phase == "sent" or r.phase == "applied")),
-    val applied = r.phase == "applied"
-    val s1 = { ...st, reqs: st.reqs.exclude(Set(r)) }
-    if (r.kind == "advance") {
-      // catch の setError(true) と finally の setPending(false)。どちらも世代が最新のときだけ。invalidate はしない
-      st' = if (r.cur and r.latest) { ...s1, adv: { error: true, pending: false, errorApplied: applied } } else s1
-    } else {
-      // 409・404 なら選択を外して一覧を取り直す。それ以外は選択を残し、取り直さない
-      val conflict = r.phase == "rejected"
-      val s2 = if (r.cur) { ...s1, bulk: { ...s1.bulk, sel: if (conflict) Set() else s1.bulk.sel, result: "error", resultApplied: applied } }
-                    else { ...s1, silentBulkFailure: s1.silentBulkFailure or r.ids.exists(i => st.server.get(i) == r.from) }
-      st' = if (conflict) invalidateAll(s2) else s2
+    val lost = r.phase == "sent" or r.phase == "applied"
+    all {
+      r.phase == "rejected" or (NETWORK_FAILURES and st.faults < MAX_FAULTS and lost),
+      val s1 = invalidateAll({ ...st, reqs: st.reqs.exclude(Set(r)), faults: if (lost) st.faults + 1 else st.faults })
+      st' = { ...s1, reqs: s1.reqs.union(Set({ ...r, phase: "refetching", waitOn: activeQueries(st),
+                                               outcome: if (lost) "lost" else "rejected", applied: r.phase == "applied" })) },
     },
   }
 
@@ -292,12 +305,13 @@ module invoiceStatus {
   // 詳細では isError で「請求書を読み込めませんでした。」に切り替わり、遷移ボタンはアンマウントされる
   action fetchFail(q: str): bool = all {
     FETCH_FAILURES,
+    st.faults < MAX_FAULTS,
     if (q == "list") all {
       st.lq.fetch == "sent" or st.lq.fetch == "read",
-      st' = settleWaiters({ ...st, lq: { ...st.lq, fetch: "idle", error: true } }, "list"),
+      st' = settleWaiters({ ...st, lq: { ...st.lq, fetch: "idle", error: true }, faults: st.faults + 1 }, "list"),
     } else all {
       st.dq.fetch == "sent" or st.dq.fetch == "read",
-      val s0 = { ...st, dq: { ...st.dq, fetch: "idle", error: true } }
+      val s0 = { ...st, dq: { ...st.dq, fetch: "idle", error: true }, faults: st.faults + 1 }
       st' = settleWaiters(if (st.screen == "detail" and not(st.dq.error)) remountAdvance(s0) else s0, "detail"),
     },
   }
@@ -327,10 +341,14 @@ module invoiceStatus {
   // 遷移の失敗表示は、最新の世代の要求が終わった後にだけ出る
   val advanceErrorOnlyAfterLatest =
     st.adv.error implies not(st.reqs.exists(r => r.kind == "advance" and r.cur and r.latest))
-  // 「更新できませんでした」「一括変更できませんでした」が出ているなら、その要求はサーバーで保存されていない
+  // 「更新できませんでした」「一括変更できませんでした」が出ているなら、その要求はサーバーで保存されていない。
+  // 通信の失敗の後の一括変更は「保存されたか確認できませんでした」（result の unknown）を出すので、この性質の対象外
   val errorAlertTruthful =
     (st.adv.error implies not(st.adv.errorApplied)) and
     ((st.bulk.result == "error") implies not(st.bulk.resultApplied))
+  // 同じことを、一覧と詳細の取得が終わっている状態に限って言う。取り直しの途中で一瞬だけ出る失敗表示は対象外
+  val errorAlertTruthfulAfterFetch =
+    (st.lq.fetch == "idle" and st.dq.fetch == "idle") implies errorAlertTruthful
   // 一括変更の失敗のうち、対象がまだ変更前の状態のままのものは、利用者に失敗のメッセージが届く
   val bulkFailureReported = not(st.silentBulkFailure)
   // 要求も取得も終わり、古い印も読み込みエラーも無いとき、一覧の表示はサーバーと一致する
@@ -343,16 +361,16 @@ module invoiceStatus {
       implies st.dq.cache == st.server.get(DETAIL)
 
   // check.sh が 1 回の全状態検査でまとめて見るための組。破れたら個々の性質で検査し直して、どれが破れたかを見る
-  // どの構成でも成り立つべき性質
   val alwaysSafe = noUnintendedStep and atMostOneBulkPerMount and advancePendingMatchesLatest and advanceErrorOnlyAfterLatest
-  // 応答が失われない構成で成り立つ性質
-  val viewsMatchServer = errorAlertTruthful and quiescentListMatchesServer and quiescentDetailMatchesServer
+  val viewsMatchServer = errorAlertTruthfulAfterFetch and quiescentListMatchesServer and quiescentDetailMatchesServer
+  val allProperties = alwaysSafe and viewsMatchServer
 }
 
 // 検査の構成。どの構成でどの性質を検査し、何を期待するかは check.sh の expectations にある
-module reliable { import invoiceStatus(NETWORK_FAILURES = false, FETCH_FAILURES = false, UI_GUARD = true).* }
-module networkFailures { import invoiceStatus(NETWORK_FAILURES = true, FETCH_FAILURES = false, UI_GUARD = true).* }
-module fetchFailures { import invoiceStatus(NETWORK_FAILURES = false, FETCH_FAILURES = true, UI_GUARD = true).* }
-module allFailures { import invoiceStatus(NETWORK_FAILURES = true, FETCH_FAILURES = true, UI_GUARD = true).* }
-// 遷移ボタンの loading による無効化を外し、requestGeneration だけで重なった要求を扱えるかを見る
-module noUiGuard { import invoiceStatus(NETWORK_FAILURES = true, FETCH_FAILURES = true, UI_GUARD = false).* }
+// 失敗が無く、遷移ボタンの loading も効く構成。I2 の最短の反例を出すために使う
+module reliable { import invoiceStatus(NETWORK_FAILURES = false, FETCH_FAILURES = false, UI_GUARD = true, MAX_FAULTS = 0).* }
+// 応答の失敗か取得の失敗を 1 回まで許し、遷移ボタンの loading による無効化も外す。
+// 失敗の有無と無効化は、どれも取りうる一歩を増やすだけなので、この構成の到達状態は reliable を含む
+module faults { import invoiceStatus(NETWORK_FAILURES = true, FETCH_FAILURES = true, UI_GUARD = false, MAX_FAULTS = 1).* }
+// faults と同じ失敗を許し、遷移ボタンの loading は効かせる。I3 の反例を実際の画面で起きる手順で出すために使う
+module guardedFaults { import invoiceStatus(NETWORK_FAILURES = true, FETCH_FAILURES = true, UI_GUARD = true, MAX_FAULTS = 1).* }

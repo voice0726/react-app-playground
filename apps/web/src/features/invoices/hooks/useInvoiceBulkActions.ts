@@ -1,9 +1,7 @@
-import { useQueryClient } from '@tanstack/react-query'
 import { useMemo, useState } from 'react'
 
 import { useBulkInvoiceStatus } from '@/features/invoices/api/mutations'
 import type { BulkInvoiceStatusInput } from '@/features/invoices/api/mutations'
-import { invoiceKeys } from '@/features/invoices/api/queries'
 import type { Invoice } from '@/features/invoices/types'
 import { ApiError } from '@/lib/apiClient'
 
@@ -43,7 +41,10 @@ function invoiceIdsFromError(body: unknown): string[] {
 
 function errorMessage(error: unknown) {
   const fallback = '一括変更できませんでした。請求書の状態を確認して、もう一度お試しください。'
-  if (!(error instanceof ApiError)) return fallback
+  // 応答が届かなかったときは、サーバーで保存されたかが分からない
+  if (!(error instanceof ApiError) || error.status === 0) {
+    return '通信に失敗したため、変更が保存されたか確認できませんでした。一覧の状態を確認してください。'
+  }
   const messages: Partial<Record<number, string>> = {
     409: '状態が変更されている請求書があります。最新の一覧を確認してください。',
     404: '請求書が見つかりません。選択対象を確認してください。',
@@ -83,7 +84,6 @@ export function useInvoiceBulkActions(viewKey: string, invoices: Invoice[]) {
   const selectedIds = useMemo(() => new Set(current.ids), [current.ids])
   const transition = selectedTransition(invoices.filter((invoice) => selectedIds.has(invoice.id)))
   const bulkStatus = useBulkInvoiceStatus()
-  const queryClient = useQueryClient()
 
   const updateCurrent = (update: (previous: BulkState) => BulkState) => {
     setState((previous) => previous.visitId === visitId ? update(previous) : previous)
@@ -127,7 +127,6 @@ export function useInvoiceBulkActions(viewKey: string, invoices: Invoice[]) {
         ids: resetSelection ? [] : previous.ids,
         result: { kind: 'error', message: errorMessage(error) },
       }))
-      if (resetSelection) await queryClient.invalidateQueries({ queryKey: invoiceKeys.all })
     }
   }
 

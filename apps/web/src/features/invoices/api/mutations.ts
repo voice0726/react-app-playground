@@ -71,7 +71,8 @@ export function useAdvanceInvoiceStatus() {
         method: 'PATCH',
         body: JSON.stringify({ status: nextStatus }),
       }),
-    onSuccess: async (_data, variables) => {
+    // 応答が失われても保存されていることがあるので、失敗でも取り直す
+    onSettled: async (_data, _error, variables) => {
       await queryClient.invalidateQueries({ queryKey: dashboardKeys.all })
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: invoiceKeys.all }),
@@ -91,7 +92,8 @@ export function useBulkInvoiceStatus() {
         method: 'POST',
         body: JSON.stringify(input),
       }),
-    onSuccess: async () => {
+    // 応答が失われても保存されていることがあるので、失敗でも取り直す
+    onSettled: async () => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: dashboardKeys.all }),
         queryClient.invalidateQueries({ queryKey: invoiceKeys.all }),

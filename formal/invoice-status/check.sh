@@ -35,20 +35,13 @@ if [ $# -gt 0 ]; then
 fi
 
 # 構成|性質|期待値（pass か violated）
-# alwaysSafe・viewsMatchServer は性質の論理積。破れたら個々の性質で流し直す。
-# violated の組は、見つかって直していない不具合（skill の「見つかった不具合」の I1・I2）
+# allProperties は性質の論理積。破れたら個々の性質で流し直す。
+# faults の到達状態は reliable・guardedFaults を含むので、pass を期待する性質は faults だけで検査する。
+# violated の組は、見つかって直していない不具合（skill の「見つかった不具合」の I2・I3）
 expectations=(
-  "reliable|alwaysSafe|pass"
-  "reliable|viewsMatchServer|pass"
+  "faults|allProperties|pass"
   "reliable|bulkFailureReported|violated"
-  "fetchFailures|alwaysSafe|pass"
-  "fetchFailures|viewsMatchServer|pass"
-  "networkFailures|alwaysSafe|pass"
-  "networkFailures|errorAlertTruthful|violated"
-  "networkFailures|quiescentListMatchesServer|violated"
-  "networkFailures|quiescentDetailMatchesServer|violated"
-  "allFailures|alwaysSafe|pass"
-  "noUiGuard|alwaysSafe|pass"
+  "guardedFaults|errorAlertTruthful|violated"
 )
 status=0
 for entry in "${expectations[@]}"; do
