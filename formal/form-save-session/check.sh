@@ -33,8 +33,8 @@ fi
 expectations=(
   "current|noCrossWrite|pass"
   "current|errorFromOpenForm|pass"
-  "directLink|noCrossWrite|violated"
-  "directLink|errorFromOpenForm|violated"
+  "noRemount|noCrossWrite|violated"
+  "noRemount|errorFromOpenForm|violated"
   "noGate|errorFromOpenForm|violated"
 )
 status=0

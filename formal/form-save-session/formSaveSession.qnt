@@ -2,12 +2,10 @@
 //
 // 対応するコード（顧客。案件の routes/_authenticated/deals/$dealId/route.tsx も同じ形）
 //   route     : routes/_authenticated/customers/$customerId/route.tsx の Route.useParams().customerId
-//   comp      : CustomerDetailRoute のインスタンス。route に remountDeps が無いので、
-//               customerId だけが変わってもインスタンスは作り直されない（@tanstack/react-router の Match.tsx）。
-//               ただし詳細へのリンクは一覧（CustomerTable.tsx）にしか無く、一覧の route
-//               （routes/_authenticated/customers/route.tsx）は一覧を出す間 <Outlet /> を描画しない。
-//               そのため別の顧客の詳細へは一覧を通って移り、その時点でインスタンスは消える。
-//               ブラウザの戻る・進むでも、履歴で詳細が 2 つ隣り合うことはない
+//   comp      : CustomerDetailRoute のインスタンス。route の remountDeps が customerId を返すので、
+//               customerId が変わるとインスタンスは作り直される（@tanstack/react-router の Match.tsx）。
+//               詳細へのリンクは一覧（CustomerTable.tsx）にしか無いが、ブラウザの履歴メニューで
+//               一覧を挟まずに別の顧客の詳細へ直接移れる。そのとき一覧の route は描画されない
 //   opened    : useDisclosure の opened。Modal は opened のときだけ CustomerForm を描画する
 //   session   : modalSession.current。open と close が 1 増やす
 //   formOwner : CustomerForm の useForm が defaultValues に取った顧客。defaultValues は初回の描画でだけ読まれ、
@@ -20,9 +18,9 @@
 // 応答の後、session が今の modalSession.current と一致するときだけ close か setSubmitError を呼ぶ。
 // 別のインスタンスの閉包が呼ぶ close と setSubmitError は、今の画面に効かない。
 module formSaveSession {
-  // true: 詳細から別の顧客の詳細へ、インスタンスを保ったまま移れる。今のアプリには無い経路で、
-  //       詳細どうしを結ぶリンクを足し、remountDeps を指定しなかったときに当たる
-  const DIRECT_PARAM_CHANGE: bool
+  // true: 別の顧客の詳細へ移るとインスタンスを作り直す（route の remountDeps が customerId を返す）。
+  //       false は remountDeps が無いときで、詳細の CustomerDetailRoute とフォームがそのまま残る
+  const REMOUNT_ON_PARAM: bool
   // true: 応答の反映を session の一致で絞る（handleUpdate の session === modalSession.current）
   const SESSION_GATE: bool
 
@@ -31,7 +29,8 @@ module formSaveSession {
 
   // c1・c2 はシードの 2 顧客に当たる
   pure val IDS = Set("c1", "c2")
-  // open の回数の上限。状態を有限にするための境界。close は上限を見ないので session は MAX_SESSION + 1 まで進む
+  // 状態を有限にするための session の境界。open と close がそれぞれ 1 増やすので、
+  // 1 インスタンスで開けるのは 2 回まで（open・close・open・close で 4 になり、3 回目の open は無い）
   pure val MAX_SESSION = 4
   pure val MAX_COMP = 2
   pure val NO_ERROR: Err = { shown: false, target: "", session: 0 }
@@ -53,16 +52,17 @@ module formSaveSession {
   // updateCustomer.isPending: このインスタンスの useUpdateCustomer で応答を待つ保存がある
   def submitting: bool = saves.exists(s => s.comp == comp)
 
-  // 別の顧客の詳細へ移る。今のアプリでは一覧を通るので、インスタンスが作り直される。
-  // 一覧への移動は「顧客一覧に戻る」リンクか、ダイアログを開いたままのブラウザの戻る
+  // 別の顧客の詳細へ移る。一覧を通る移動は一覧の route がインスタンスを消すので、作り直しと同じになる。
+  // 履歴メニューで詳細へ直接移る移動は、remountDeps があるときだけ作り直す。
+  // 移り先がキャッシュに無いと読み込み中の表示でフォームが外れるが、キャッシュがあれば残るので、残る側を扱う
   action navigate(dest: str): bool = all {
     dest != route,
     route' = dest,
-    if (DIRECT_PARAM_CHANGE) all {
-      comp' = comp, opened' = opened, session' = session, error' = error,
-    } else all {
+    if (REMOUNT_ON_PARAM) all {
       comp < MAX_COMP,
       comp' = comp + 1, opened' = false, session' = 0, error' = NO_ERROR,
+    } else all {
+      comp' = comp, opened' = opened, session' = session, error' = error,
     },
     formOwner' = formOwner, saves' = saves, server' = server,
   }
@@ -126,8 +126,8 @@ module formSaveSession {
 }
 
 // 検査の構成。どの構成でどの性質を検査し、何を期待するかは check.sh の expectations にある
-module current { import formSaveSession(DIRECT_PARAM_CHANGE = false, SESSION_GATE = true).* }
-// 詳細どうしを結ぶリンクを足した場合。remountDeps が要ることを示す
-module directLink { import formSaveSession(DIRECT_PARAM_CHANGE = true, SESSION_GATE = true).* }
+module current { import formSaveSession(REMOUNT_ON_PARAM = true, SESSION_GATE = true).* }
+// remountDeps を外した変種（この修正の前のコード）。履歴メニューでの直接の移動で破れる
+module noRemount { import formSaveSession(REMOUNT_ON_PARAM = false, SESSION_GATE = true).* }
 // current から session の照合を外した変種。性質が照合の欠落を検出できることを示す
-module noGate { import formSaveSession(DIRECT_PARAM_CHANGE = false, SESSION_GATE = false).* }
+module noGate { import formSaveSession(REMOUNT_ON_PARAM = true, SESSION_GATE = false).* }

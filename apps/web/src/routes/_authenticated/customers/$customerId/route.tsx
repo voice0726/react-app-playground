@@ -12,6 +12,8 @@ import { CustomerStatusBadge } from '@/features/customers/components/CustomerSta
 import type { CustomerFormValues } from '@/features/customers/schemas/customer.schema'
 
 export const Route = createFileRoute('/_authenticated/customers/$customerId')({
+  // 履歴メニューで別の顧客の詳細へ直接移ると、開いたフォームが前の顧客の値のまま残るため
+  remountDeps: ({ params }) => params.customerId,
   component: CustomerDetailRoute,
 })
 
