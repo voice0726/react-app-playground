@@ -69,7 +69,7 @@ formal/form-save-session/check.sh
 
 - 顧客 2 件、詳細のインスタンス 3 つまでの全状態を検査する。`session` は 4 までで、`open` と `close` がそれぞれ 1 増やすので、1 インスタンスでダイアログを開けるのは 2 回までである
 - 履歴メニューで移った先の詳細がキャッシュに無いと、読み込み中の表示でフォームが外れる。モデルはフォームが残る側（キャッシュがある場合）を扱う
-- 請求書の詳細（`invoices/$invoiceId/route.tsx`）は形が違うので対象外である。`editFormGeneration` を `open` と `handleClose` で進め、エラーを `updateError` で持つ
+- 請求書の詳細（`invoices/$invoiceId/route.tsx`）は形が違うので対象外である。`editFormGeneration` を `open` と `handleClose` で進め、エラーを `updateError` で持つ。ただし履歴メニューでの直接の移動は同じように起きるので、`remountDeps: ({ params }) => params.invoiceId` を外さない
 - 一覧の新規作成ダイアログ（`customers/route.tsx` の `handleCreate`）は対象外である。作成は既存の顧客を上書きしない
 - 保存成功後の一覧・詳細の取り直し（`invalidateQueries`）はモデルに無い。表示の古さは扱わない
 - 書き手はこの画面 1 つだけ。他の利用者の同時編集はモデルに無い

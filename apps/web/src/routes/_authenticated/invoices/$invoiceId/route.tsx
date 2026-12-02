@@ -19,6 +19,8 @@ const currencyFormatter = new Intl.NumberFormat('ja-JP', {
 })
 
 export const Route = createFileRoute('/_authenticated/invoices/$invoiceId')({
+  // 履歴メニューで別の請求書の詳細へ直接移ると、開いたフォームが前の請求書の値のまま残るため
+  remountDeps: ({ params }) => params.invoiceId,
   component: InvoiceDetailRoute,
 })
 
