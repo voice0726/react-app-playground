@@ -39,3 +39,4 @@ apps/web の利用者向け挙動を確かめるための索引である。操�
 - [請求書](./invoices.md): 作成と、送付済み・支払済み・キャンセルへの状態遷移
 - [チケット](./tickets.md): 作成・編集・削除、コメント、一覧の検索・状態フィルタ・ページング
 - [セッション](./session.md): サインアウトとログイン画面
+- [組織の切り替え](./organization-switch.md): 選択欄と組織作成による切り替え。journey: `journeys/org-switch-requests.mjs`（切り替え後に前の組織の GET が出ないこと）
