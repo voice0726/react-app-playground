@@ -6,7 +6,7 @@
 //   loc      : 表示中の URL。protected は /_authenticated 配下、login は /login
 //   restore  : main.tsx restoreSession の GET /auth/me（lib/auth.ts fetchSession）
 //   reqs     : 画面が送る /api/* の要求（lib/apiClient.ts requestJson）。2 本まで
-//   logout   : components/AppNav.tsx handleSignOut の POST /auth/logout
+//   logout   : components/AppNav.tsx handleSignOut / signOut の POST /auth/logout と、失敗後の GET /auth/me
 //   navPending : handleSignOut の navigate({ to: '/login' }) が URL を変えるまで
 //   reload   : handleUnauthorized の window.location.assign('/login') による読み込み待ち
 //   alert    : AppNav の「サインアウトできませんでした。」
@@ -21,6 +21,8 @@ module authSession {
   const LOST_RESPONSE: bool
   // true: セッションが既に切れているときの POST /auth/logout を、gateway が失敗（!ok）で返すと仮定する
   const LOGOUT_WITHOUT_SESSION_FAILS: bool
+  // true: AppNav.tsx signOut が、POST /auth/logout の失敗後に /auth/me でセッションの有無を確かめる（今のコード）
+  const CONFIRM_LOGOUT: bool
 
   pure val REQS = Set("r1", "r2")
   pure val NO_REQS: str -> str = Map("r1" -> "none", "r2" -> "none")
@@ -32,7 +34,8 @@ module authSession {
   var restore: str
   // 要求ごとに none / sent / ok / 401
   var reqs: str -> str
-  // idle / sent / 応答（ok / fail / failSignedOut）。failSignedOut は、失敗として届いたが gateway 側ではセッションが無い
+  // idle / sent / 応答（ok / fail / failSignedOut）/ /auth/me での確認中（checking / checkingSignedOut）。
+  // ...SignedOut は、失敗として届いたが、サインアウトの時点で gateway 側ではセッションが無い
   var logout: str
   var navPending: bool
   var reload: bool
@@ -150,20 +153,40 @@ module authSession {
     navPending' = navPending, reload' = reload, alert' = alert, cleared' = cleared, keepGhosts,
   }
 
-  // handleSignOut の応答処理。ok なら clearSession・queryClient.clear・navigate。失敗なら警告を出す
-  action logoutReceive = all {
-    logout == "ok" or logout == "fail" or logout == "failSignedOut",
-    val ok = logout == "ok"
-    all {
-      status' = if (ok) "unauthenticated" else status,
-      cleared' = (cleared or ok),
-      navPending' = (navPending or ok),
-      alert' = not(ok),
-      alertWrong' = (alertWrong or logout == "failSignedOut"),
-    },
+  // handleSignOut の後半。signedOut なら clearSession・queryClient.clear・navigate、そうでなければ警告を出す。
+  // endedSession は、このサインアウトの時点で gateway にセッションが無かったこと（ghost の判定用）
+  action finishSignOut(signedOut: bool, endedSession: bool): bool = all {
+    status' = if (signedOut) "unauthenticated" else status,
+    cleared' = (cleared or signedOut),
+    navPending' = (navPending or signedOut),
+    alert' = not(signedOut),
+    alertWrong' = (alertWrong or (not(signedOut) and endedSession)),
     logout' = "idle",
     server' = server, loc' = loc, restore' = restore, reqs' = reqs, reload' = reload,
     overwrote' = overwrote, earlyRequest' = earlyRequest,
+  }
+
+  // signOut の POST /auth/logout の応答を受け取る。
+  // CONFIRM_LOGOUT なら、失敗の応答の後に /auth/me で確かめる（checking）。そうでなければすぐ警告を出す（修正前）
+  action logoutReceive = all {
+    logout == "ok" or logout == "fail" or logout == "failSignedOut",
+    if (logout == "ok") finishSignOut(true, true)
+    else if (CONFIRM_LOGOUT) all {
+      logout' = if (logout == "failSignedOut") "checkingSignedOut" else "checking",
+      server' = server, status' = status, loc' = loc, restore' = restore, reqs' = reqs,
+      navPending' = navPending, reload' = reload, alert' = alert, cleared' = cleared, keepGhosts,
+    }
+    else finishSignOut(false, logout == "failSignedOut"),
+  }
+
+  // signOut の fetchSession('/auth/me')。gateway が答えて unauthenticated ならサインアウト済みとして扱う。
+  // gateway の停止・タイムアウト（unavailable）では確かめられないので警告を出し、alertWrong の対象にしない。
+  // 応答と画面への反映の間にセッションが切れても、判断の時点の警告は事実なので、1 つの一歩にまとめる
+  action logoutCheck = all {
+    logout == "checking" or logout == "checkingSignedOut",
+    nondet down = Set(true, false).oneOf()
+    val signedOut = not(down) and not(server)
+    finishSignOut(signedOut, not(down) and logout == "checkingSignedOut"),
   }
 
   action navigateDone = all {
@@ -191,7 +214,7 @@ module authSession {
     restoreAnswer, restoreApply,
     nondet r = REQS.oneOf()
     any { sendRequest(r), serverAnswer(r), receive(r) },
-    logoutClick, logoutServer, logoutReceive, navigateDone, reloadToLogin,
+    logoutClick, logoutServer, logoutReceive, logoutCheck, navigateDone, reloadToLogin,
     expire, userReload, signIn,
   }
 
@@ -210,7 +233,9 @@ module authSession {
 }
 
 // 検査の構成。どの構成でどの性質を検査し、何を期待するかは check.sh の expectations にある
-module current { import authSession(GATE = true, LOST_RESPONSE = false, LOGOUT_WITHOUT_SESSION_FAILS = false).* }
-module lostResponse { import authSession(GATE = true, LOST_RESPONSE = true, LOGOUT_WITHOUT_SESSION_FAILS = false).* }
-module expiredLogout { import authSession(GATE = true, LOST_RESPONSE = false, LOGOUT_WITHOUT_SESSION_FAILS = true).* }
-module noGate { import authSession(GATE = false, LOST_RESPONSE = true, LOGOUT_WITHOUT_SESSION_FAILS = true).* }
+module current { import authSession(GATE = true, LOST_RESPONSE = false, LOGOUT_WITHOUT_SESSION_FAILS = false, CONFIRM_LOGOUT = true).* }
+module lostResponse { import authSession(GATE = true, LOST_RESPONSE = true, LOGOUT_WITHOUT_SESSION_FAILS = false, CONFIRM_LOGOUT = true).* }
+module expiredLogout { import authSession(GATE = true, LOST_RESPONSE = false, LOGOUT_WITHOUT_SESSION_FAILS = true, CONFIRM_LOGOUT = true).* }
+module noGate { import authSession(GATE = false, LOST_RESPONSE = true, LOGOUT_WITHOUT_SESSION_FAILS = true, CONFIRM_LOGOUT = true).* }
+// A1 の修正前（/auth/me で確かめない）。応答の喪失とセッション切れ後の失敗を両方許す
+module beforeConfirm { import authSession(GATE = true, LOST_RESPONSE = true, LOGOUT_WITHOUT_SESSION_FAILS = true, CONFIRM_LOGOUT = false).* }

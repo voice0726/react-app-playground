@@ -50,4 +50,31 @@ describe('アプリのログアウト', () => {
     expect(queryClient.getQueryData(['private-data'])).toBeDefined()
     expect(navigate).not.toHaveBeenCalled()
   })
+
+  it.each([
+    ['応答が失われた', () => Promise.reject(new TypeError('timeout'))],
+    ['セッション切れで失敗が返った', () => Promise.resolve(new Response(null, { status: 401 }))],
+  ])('サインアウトの失敗後に gateway のセッションが無ければ、サインアウト済みとしてログイン画面へ戻る: %s', async (_, logout) => {
+    const fetchMock = vi.fn((url: string) => url === '/auth/me' ? Promise.resolve(new Response(null, { status: 401 })) : logout())
+    vi.stubGlobal('fetch', fetchMock)
+    render(<MantineProvider><AppNav /></MantineProvider>)
+    fireEvent.click(screen.getByRole('button', { name: 'サインアウト' }))
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith({ to: '/login' }))
+    expect(fetchMock).toHaveBeenCalledWith('/auth/me', expect.anything())
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(useSessionStore.getState().status).toBe('unauthenticated')
+    expect(queryClient.getQueryData(['private-data'])).toBeUndefined()
+  })
+
+  it('サインアウトの応答が失われ、gateway のセッションが残っていれば警告を出す', async () => {
+    const fetchMock = vi.fn((url: string) => url === '/auth/me'
+      ? Promise.resolve(Response.json({ user_id: 'u1', name: 'User', email: 'u@example.com' }))
+      : Promise.reject(new TypeError('timeout')))
+    vi.stubGlobal('fetch', fetchMock)
+    render(<MantineProvider><AppNav /></MantineProvider>)
+    fireEvent.click(screen.getByRole('button', { name: 'サインアウト' }))
+    await screen.findByRole('alert')
+    expect(useSessionStore.getState().status).toBe('authenticated')
+    expect(navigate).not.toHaveBeenCalled()
+  })
 })

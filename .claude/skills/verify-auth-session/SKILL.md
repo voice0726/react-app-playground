@@ -27,14 +27,15 @@ repo の root から相対パスで呼ぶ（許可ルールが `formal/*/check.s
 bash formal/auth-session/check.sh
 ```
 
-構成と性質の組 13 個を期待値と照合し、全部 `ok` なら exit 0 を返す。Quint は `pnpm dlx` で 0.33.1 に固定し、TLC 用の Java は `mise exec` で Temurin 21 を使う。初回の取得と protobuf の脆弱性警告については `verify-kanban-move` と同じである。
+構成と性質の組 15 個を期待値と照合し、全部 `ok` なら exit 0 を返す。Quint は `pnpm dlx` で 0.33.1 に固定し、TLC 用の Java は `mise exec` で Temurin 21 を使う。初回の取得と protobuf の脆弱性警告については `verify-kanban-move` と同じである。
 
 | 構成（Quint の module） | 前提 | 期待値 |
 | --- | --- | --- |
 | `current` | 今のコード。サインアウトの応答は失われない | 5 性質とも成り立つ |
-| `lostResponse` | gateway がサインアウトを処理した後、応答が失敗として届くことを許す | `logoutAlertIsTrue` だけ破れる（未修正の指摘 A1） |
-| `expiredLogout` | セッション切れの後の `POST /auth/logout` を gateway が失敗で返すと仮定する | `logoutAlertIsTrue` が破れる（仮説 A2） |
-| `noGate` | `BootstrapGate` が無いと仮定し、応答の喪失も許す | 上の 3 性質が破れる（前提の確認） |
+| `lostResponse` | gateway がサインアウトを処理した後、応答が失敗として届くことを許す | 成り立つ（直した指摘 A1） |
+| `expiredLogout` | セッション切れの後の `POST /auth/logout` を gateway が失敗で返すと仮定する | 成り立つ（仮説 A2 も同じ修正で閉じる） |
+| `beforeConfirm` | A1 の修正前（失敗の後に `/auth/me` で確かめない）。上の 2 つを両方許す | `logoutAlertIsTrue` が破れる（A1 の再現） |
+| `noGate` | `BootstrapGate` が無いと仮定し、応答の喪失も許す | 復元にかかわる 3 性質が破れる（前提の確認） |
 
 `verify` は実行中に Apalache のサーバーをポート 8822 で開く。別の検査と同時に走ると `Address already in use` で失敗し、`check.sh` はその組を `error` と出す。`error` の組は、他の検査が終わってから `bash formal/auth-session/check.sh <module> <invariant>` で流し直す。
 
@@ -45,18 +46,22 @@ bash formal/auth-session/check.sh
 
 報告では、反例を利用者の操作と通信の出来事の手順に直す。action とコードの対応は下の表にある。
 
-## 未修正の指摘
+## 直した指摘
 
-**A1: サインアウトの応答が失われると、サインアウトできたのに失敗の警告が出る。**（`lostResponse`、6 状態）
+**A1: サインアウトの応答が失われると、サインアウトできたのに失敗の警告が出る。** 修正前の反例（`beforeConfirm`）の手順は次のとおり。
 
 1. 利用者がサインインした状態で業務画面を開く
 2. 「サインアウト」を押す。gateway はセッションを終える
 3. 応答がタイムアウトや通信断で届かず、`fetch` が reject する
 4. `handleSignOut` の `catch` が「サインアウトできませんでした。もう一度お試しください。」を出す。status は authenticated のままで、業務画面も残る
 
-害: 利用者はサインアウトできていないと考え、共有端末なら操作を続けるか、押し直す。押し直したときの結果は、セッションが無いときの gateway の応答次第である（A2）。次の `/api/*` は 401 になり、`handleUnauthorized` が `/login` へ読み込み直すので、セッションが残り続けることは無い。
+害は、利用者がサインアウトできていないと誤解することだった。次の `/api/*` が 401 になれば `/login` へ読み込み直すので、セッションが残り続けることは無かった。
 
-**A2（仮説）: セッション切れの後にサインアウトを押すと、失敗の警告が出続ける。**（`expiredLogout`、8 状態）gateway が、セッションの無い `POST /auth/logout` を失敗で返す場合に限る。この応答はリポジトリ内の資料からは確かめられていない。成り立つなら、A1 の後に押し直しても警告が出続け、ボタンでは `/login` へ移れない。
+**A2（仮説）: セッション切れの後にサインアウトを押すと、失敗の警告が出続ける。** gateway が、セッションの無い `POST /auth/logout` を失敗で返す場合に限る。この応答はリポジトリ内の資料からは確かめられていない。
+
+修正: `AppNav.tsx` の `signOut` は、`POST /auth/logout` が失敗（reject または `!ok`）したら `fetchSession()` で `/auth/me` を確かめる。unauthenticated ならサインアウト済みとして、成功時と同じく clearSession・`queryClient.clear()`・`/login` への遷移をする。authenticated か unavailable なら警告を出す。モデルでは `logoutReceive` が `checking` に移り、`logoutCheck` が確認の結果を反映する。
+
+確認の `/auth/me` も失われた（unavailable）ときは、サインアウトできていても警告が出る。クライアントには確かめようがないので、`logoutAlertIsTrue` の対象から外している。
 
 ## 変更が対象に触れるかの判断
 
@@ -66,7 +71,7 @@ bash formal/auth-session/check.sh
 | `apps/web/src/lib/auth.ts` | `fetchSession`（401・5xx・timeout の振り分け） | `restoreAnswer` |
 | `apps/web/src/lib/stores/session.store.ts` | `setSession`・`setStatus`・`clearSession` | `status` の更新 |
 | `apps/web/src/lib/apiClient.ts` | `requestJson` の 401・`handleUnauthorized` | `serverAnswer`・`receive`・`reloadToLogin` |
-| `apps/web/src/components/AppNav.tsx` | `handleSignOut` | `logoutClick`・`logoutServer`・`logoutReceive`・`navigateDone` |
+| `apps/web/src/components/AppNav.tsx` | `handleSignOut`・`signOut`（失敗後の `/auth/me`） | `logoutClick`・`logoutServer`・`logoutReceive`・`logoutCheck`・`navigateDone` |
 | `apps/web/src/routes/_authenticated/route.tsx` | `beforeLoad` | `restoreApply` の `/login` への移動 |
 | `apps/web/src/routes/login/route.tsx` | サインインのボタン | `signIn` |
 | `apps/web/src/components/OrganizationWorkspace.tsx` | `key={user?.id}` による再マウントと再取得 | `sendRequest` が clearSession 後も送れること |
@@ -79,8 +84,7 @@ bash formal/auth-session/check.sh
 4. `FAIL` なら反例を読み、実際のバグかモデルの誤りかを判定する
    - 実際のバグ: 反例の手順をコードで再現できる。性質を弱めて通さず、手順をそのまま報告する
    - モデルの誤り: コードでは起きない一歩がある。その一歩に当たるコードの行を示してからモデルを直す
-5. A1 を直したら、`lostResponse/logoutAlertIsTrue` の期待値を `pass` にする
-6. 対応を確かめ終えたら、下の「同期した commit」を進める
+5. 対応を確かめ終えたら、下の「同期した commit」を進める
 
 ## 範囲と仮定
 
@@ -91,7 +95,10 @@ bash formal/auth-session/check.sh
 - サインインは gateway への全画面の遷移なので、ページの読み込みとして扱う。gateway 側の画面はモデルに無い
 - `unavailable` の「再試行」とブラウザの再読み込みは `userReload` にまとめる
 - 503 などでサインアウトが処理されなかったときは、セッションが別の理由で切れていても `logoutAlertIsTrue` の対象にしない。クライアントには知りようがないため
+- 失敗後の `/auth/me` の応答と画面への反映は、`logoutCheck` の 1 つの一歩にまとめる。間にセッションが切れても、判断の時点の警告は事実だから
 
 ## 同期した commit
 
-`8c50041`（2026-12-02 時点の main）。上の表のファイルがこの commit より後に変わっていたら、`git log 8c50041..HEAD -- <表のファイル>` で差分を読み、モデルを見直してから、この行の commit を進める。
+A1 を直した commit（件名「fix: サインアウトの応答が失われるとサインアウト済みなのに失敗と表示する不具合を直す」、2026-12-02）。この commit で `AppNav.tsx` の `signOut` とモデルの対応を確かめた。表のほかのファイルは `8c50041` から変わっていない。
+
+表のファイルがこの commit より後に変わっていたら、`git log <この commit>..HEAD -- <表のファイル>` で差分を読み、モデルを見直す。見直してから、この節の commit を進める。commit の hash は `git log --format=%h -1 --grep='サインアウトの応答が失われる'` で引ける。
