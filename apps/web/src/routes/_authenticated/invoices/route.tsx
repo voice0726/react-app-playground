@@ -2,10 +2,11 @@ import { format } from 'date-fns'
 import { useOrganization } from '@/lib/organization'
 import { Alert, Button, Group, Card, Modal, SimpleGrid, Stack, Text, Title } from '@mantine/core'
 import { useDisclosure } from '@mantine/hooks'
+import { useIsMutating } from '@tanstack/react-query'
 import { Navigate, Outlet, createFileRoute, useRouterState } from '@tanstack/react-router'
 import { useRef, useState } from 'react'
 import { useCreateInvoice } from '@/features/invoices/api/mutations'
-import { useInvoicePage, useInvoiceSummary } from '@/features/invoices/api/queries'
+import { invoiceKeys, useInvoicePage, useInvoiceSummary } from '@/features/invoices/api/queries'
 import { InvoiceForm } from '@/features/invoices/components/InvoiceForm'
 import { InvoiceTable } from '@/features/invoices/components/InvoiceTable'
 import { invoiceSearchSchema } from '@/features/invoices/schemas/search'
@@ -26,12 +27,13 @@ function InvoicesRoute() {
   const today = format(new Date(), 'yyyy-MM-dd')
   const invoicesQuery = useInvoicePage(request, today)
   const summary = useInvoiceSummary(today)
+  const isSaving = useIsMutating({ mutationKey: invoiceKeys.all }) > 0
 
   if (pathname !== '/invoices') {
     return <Outlet />
   }
 
-  const lastPage = outOfRangeLastPage(request.page, invoicesQuery)
+  const lastPage = outOfRangeLastPage(request.page, invoicesQuery, isSaving)
   if (lastPage !== undefined) {
     return <Navigate to="/invoices" search={{ ...search, page: toPageParam(lastPage) }} replace />
   }

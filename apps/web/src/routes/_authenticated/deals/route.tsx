@@ -1,11 +1,12 @@
 import { useOrganization } from '@/lib/organization'
 import { Alert, Button, Group, Modal, Stack, Title } from '@mantine/core'
 import { useDisclosure } from '@mantine/hooks'
+import { useIsMutating } from '@tanstack/react-query'
 import { Navigate, Outlet, createFileRoute, useRouterState } from '@tanstack/react-router'
 import { useRef, useState } from 'react'
 
 import { useCreateDeal } from '@/features/deals/api/mutations'
-import { useDealPage } from '@/features/deals/api/queries'
+import { dealKeys, useDealPage } from '@/features/deals/api/queries'
 import { DealForm } from '@/features/deals/components/DealForm'
 import { DealTable } from '@/features/deals/components/DealTable'
 import type { DealFormValues } from '@/features/deals/schemas/deal.schema'
@@ -34,6 +35,7 @@ function DealsRoute() {
   const search = Route.useSearch()
   const request = toListRequest(search)
   const dealsQuery = useDealPage(request)
+  const isSaving = useIsMutating({ mutationKey: dealKeys.all }) > 0
   const createDeal = useCreateDeal()
 
   const handleCreate = async (values: DealFormValues) => {
@@ -61,7 +63,7 @@ function DealsRoute() {
     return <Outlet />
   }
 
-  const lastPage = outOfRangeLastPage(request.page, dealsQuery)
+  const lastPage = outOfRangeLastPage(request.page, dealsQuery, isSaving)
   if (lastPage !== undefined) {
     return <Navigate to="/deals" search={{ ...search, page: toPageParam(lastPage) }} replace />
   }

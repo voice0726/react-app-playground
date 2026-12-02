@@ -9,7 +9,9 @@
 //   ph     : useQuery の placeholderData: keepPreviousData が出す仮のデータ（isPlaceholderData）
 //   lastWD : QueryObserver の #lastQueryWithDefinedData。keepPreviousData に渡る「前のデータ」の出どころ
 //   server : バックエンドが返す総件数を、絞り込みごとの最終ページ番号（pageCount）に直したもの
-//   mut    : 作成・削除の mutation（features/*/api/mutations.ts）。onSuccess で list の queryKey 全体を invalidate する
+//   mut    : 作成・削除の mutation（features/*/api/mutations.ts）。onSettled の refetchAfterWrite（lib/refetchAfterWrite.ts）で、
+//            list の queryKey 全体の実行中の取得を取り消してから invalidate する。mutationKey は list の queryKey 全体で、
+//            route は useIsMutating でそれを見る
 //   redir  : outOfRangeLastPage が値を返し、route が <Navigate replace> で末尾ページへ移した一歩の記録
 //
 // 描画中に outOfRangeLastPage が値を返すと、route は <Navigate> だけを描き、その layout effect で URL を置き換える。
@@ -17,12 +19,8 @@
 module listUrl {
   // true: 一覧の取得が retry: 1 の後も失敗することを許す
   const FETCH_FAILURES: bool
-  // true: サーバーが作成・削除を保存した後に、応答が失敗として届き invalidate が走らないことを許す
+  // true: サーバーが作成・削除を保存した後に、応答が失敗として届くことを許す
   const LOST_RESPONSE: bool
-  // true: @tanstack/query-core 5.108.4 の Query.fetch のとおり、invalidate の取り直しは、データの無い実行中の取得を
-  // 取り消さずに共有する。false は「invalidate がその取得も取り消して取り直す」と仮定した場合で、
-  // 指摘 B1 を除いた残りの性質を確かめるためにある
-  const SHARE_INITIAL_FETCH: bool
   // ページ数の上限。2 で末尾ページへの移動を、3 で移動の連鎖を含めて検査する
   const MAX_PAGE: int
   // true: 絞り込みを 2 種にする。MAX_PAGE = 3 と組み合わせると状態数が大きく、10 分では終わらない
@@ -80,10 +78,11 @@ module listUrl {
   def nextHasLastWD(u: Key, c: Key -> Entry): bool = hasLastWD or c.get(u).has
   def nextLastWD(u: Key, c: Key -> Entry): Key = if (c.get(u).has) u else lastWD
 
-  // outOfRangeLastPage: 取得済み（仮のデータでも取得中でもない）のデータで、要求ページが末尾を越えたとき
+  // outOfRangeLastPage: 取得済み（仮のデータでも取得中でも取得失敗後でもない）のデータで、
+  // 作成・削除の保存中でもなく（useIsMutating）、要求ページが末尾を越えたとき
   def redirectDue: bool =
     val e = cache.get(url)
-    e.has and not(fetching(e)) and url.p > e.last
+    e.has and not(fetching(e)) and not(e.error) and mut == "none" and url.p > e.last
 
   // 各一歩の終わりに observer の結果（ph・lastWD）を計算し直す
   // snap は fetch が "read" のときだけ意味を持つ。それ以外では 1 にそろえ、同じ状態を 1 つに数える
@@ -186,27 +185,23 @@ module listUrl {
     commit(url, cache, serverOf(sa, sb), "committed", NO_REDIRECT),
   }
 
-  // onSuccess の invalidateQueries({ queryKey: xxxKeys.all })。全 entry に印を付け、表示中の query を取り直す。
-  // 取り直しは cancelRefetch: true だが、Query.fetch はデータが無い取得を取り消さず、実行中の取得を共有する
-  action mutInvalidate: bool = all {
+  // onSettled の refetchAfterWrite(xxxKeys.all)。cancelQueries が実行中の取得を取り消し（revert で取得前の状態へ戻す）、
+  // invalidateQueries が全 entry に印を付けて表示中の query を取り直す。
+  // invalidate だけでは、Query.fetch がデータの無い実行中の取得を取り消さずに共有し、書き込み前の応答が残る（B1）。
+  // 取り直しの終わりを待たずに mut を "none" にする。実際の useIsMutating はその終わりまで 0 にならないので、
+  // モデルは末尾ページへの移動を実際より早く許す
+  action settleMutation: bool = all {
     not(redirectDue),
     mut == "committed",
     val marked = cache.keys().mapBy(k => { ...cache.get(k), invalidated: true })
-    val e = marked.get(url)
-    val refetched =
-      if (not(fetching(e))) startFetch(e)
-      else if (e.has or not(SHARE_INITIAL_FETCH)) { ...e, fetch: "sent" }
-      else e
-    commit(url, marked.set(url, refetched), server, "none", NO_REDIRECT),
+    commit(url, marked.set(url, startFetch(marked.get(url))), server, "none", NO_REDIRECT),
   }
 
-  // サーバーは保存したが、応答が失敗として届く。onSuccess は走らない
-  action mutLost: bool = all {
-    LOST_RESPONSE,
-    not(redirectDue),
-    mut == "committed",
-    commit(url, cache, server, "none", NO_REDIRECT),
-  }
+  // 応答の成功。onSettled が取り直す
+  action mutInvalidate: bool = settleMutation
+
+  // サーバーは保存したが、応答が失敗として届く。onSettled は成否によらず走るので、成功と同じく取り直す
+  action mutLost: bool = all { LOST_RESPONSE, settleMutation }
 
   action step = any {
     nondet k = KEYS.oneOf()
@@ -245,25 +240,15 @@ module listUrl {
 }
 
 // 検査の構成。どの構成でどの性質を検査し、何を期待するかは check.sh の expectations にある
-// 今のコードとライブラリのとおりの構成
 module reliable {
-  import listUrl(FETCH_FAILURES = false, LOST_RESPONSE = false, SHARE_INITIAL_FETCH = true,
-    MAX_PAGE = 2, MULTI_FILTER = true).*
+  import listUrl(FETCH_FAILURES = false, LOST_RESPONSE = false, MAX_PAGE = 2, MULTI_FILTER = true).*
 }
 module chain {
-  import listUrl(FETCH_FAILURES = false, LOST_RESPONSE = false, SHARE_INITIAL_FETCH = true,
-    MAX_PAGE = 3, MULTI_FILTER = false).*
-}
-// 以下は B1 を除いて、残りの性質を確かめる構成
-module noShare {
-  import listUrl(FETCH_FAILURES = false, LOST_RESPONSE = false, SHARE_INITIAL_FETCH = false,
-    MAX_PAGE = 2, MULTI_FILTER = true).*
+  import listUrl(FETCH_FAILURES = false, LOST_RESPONSE = false, MAX_PAGE = 3, MULTI_FILTER = false).*
 }
 module fetchFailures {
-  import listUrl(FETCH_FAILURES = true, LOST_RESPONSE = false, SHARE_INITIAL_FETCH = false,
-    MAX_PAGE = 2, MULTI_FILTER = true).*
+  import listUrl(FETCH_FAILURES = true, LOST_RESPONSE = false, MAX_PAGE = 2, MULTI_FILTER = true).*
 }
 module lostResponse {
-  import listUrl(FETCH_FAILURES = false, LOST_RESPONSE = true, SHARE_INITIAL_FETCH = false,
-    MAX_PAGE = 2, MULTI_FILTER = true).*
+  import listUrl(FETCH_FAILURES = false, LOST_RESPONSE = true, MAX_PAGE = 2, MULTI_FILTER = true).*
 }
