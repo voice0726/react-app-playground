@@ -120,7 +120,7 @@ module orgSwitch {
   // クリックは離散イベントなので、setSwitching(true) の描画は cancelQueries の完了より先に microtask で走る
   action selectSwitch: bool = all {
     s.phase == "idle", not(s.rSwitching), not(s.modal), guardOk(s),
-    s' = activateBody(remount(s, s.rSel, true, s.page), other(s.rSel)),
+    s' = activateBody(remount({ ...s, switching: true }, s.rSel, true, s.page), other(s.rSel)),
   }
 
   // 「組織を作成」ボタン。disabled は選択欄と同じ

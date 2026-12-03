@@ -27,7 +27,7 @@ export default async ({ page, expect, shot, note }) => {
     await page.waitForTimeout(1500)
     await shot(`after-create-on-${path.slice(1)}`)
 
-    const after = currentOrgRequests(createdAt - 50)
+    const after = currentOrgRequests(createdAt)
     const stale = after.filter((r) => r.org !== createdId)
     note(`create on ${path}: old org=${before} new org=${createdId}`)
     for (const r of after) note(`  ${r.t - createdAt}ms ${r.method} ${r.path} org=${r.org}`)

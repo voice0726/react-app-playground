@@ -23,13 +23,13 @@ description: 組織の切り替え（OrganizationWorkspace の activateOrganizat
 formal/org-switch/check.sh
 ```
 
-構成と性質の組 16 個を期待値と照合し、全部 `ok` なら exit 0 を返す（2026-12-02 に全部 `ok` を確認）。Quint・Apalache・Java の取得は `verify-kanban-move` と同じで、`pnpm dlx` で Quint 0.33.1 を、`mise exec` で Temurin 21 を使う。権限設定が `bash formal/*/check.sh` の形を許可しているので、repo の root から相対パスでこの形で呼ぶ。
+構成と性質の組 17 個を期待値と照合し、全部 `ok` なら exit 0 を返す（2026-12-02 に全部 `ok` を確認）。Quint・Apalache・Java の取得は `verify-kanban-move` と同じで、`pnpm dlx` で Quint 0.33.1 を、`mise exec` で Temurin 21 を使う。権限設定が `bash formal/*/check.sh` の形を許可しているので、repo の root から相対パスでこの形で呼ぶ。
 
 | 構成（Quint の module） | 前提 | 期待値 |
 | --- | --- | --- |
 | `selectOnly` | 切り替えは組織の選択欄からだけ行う | 5 性質とも成り立つ |
 | `withCreate` | 組織作成の成功からの切り替えも含める。切り替えの描画が、router の描画・observer の通知による描画・利用者の次の操作より先に走る（`RENDER_FIRST`） | 5 性質とも成り立つ |
-| `withCreateAnyOrder` | `withCreate` から描画順の仮定を外す | `noForeignSave` 以外の 4 性質が破れる。ブラウザでは起きなかった（下の「描画順の仮定」） |
+| `withCreateAnyOrder` | `withCreate` から描画順の仮定を外す | 5 性質とも破れる。ブラウザでは起きなかった（下の「描画順の仮定」） |
 | `noGuard` | 選択欄の `disabled` と `isMutating() === 0` の確認を外す | `noForeignLock`・`noForeignSave` が破れる。モデルが保存中の切り替えを検出できることの確認である |
 
 ## 描画順の仮定
@@ -39,7 +39,9 @@ formal/org-switch/check.sh
 1. タスク画面で一覧の取得中に「組織を作成」を開き、作成する
 2. 作成の応答で cache が消え、取得は取り消される。取り消しの通知はまだ描画されていない
 3. 切り替えの描画より先に、通知による TasksRoute の描画が走る。消えた query を作り直し、前の組織の一覧を取りに行く（`noRequestForOtherOrg`・`cacheHoldsOnlySelectedOrg`）
-4. その応答が store に入り（`storeHoldsOnlySelectedOrg`）、前の組織のタスクを移せる（`noForeignLock`）
+4. その応答が store に入り（`storeHoldsOnlySelectedOrg`）、前の組織のタスクを移せる（`noForeignLock`・`noForeignSave`）
+
+モデルの `move` は `pm` と `mutOrg` を同じ組織にし、`settle` は両方を外す。そのため `noForeignLock` と `noForeignSave` は同じ状態で破れる。
 
 `routerRender` だけで `noRequestForOtherOrg` を破る、6 状態の反例もある。router の描画が切り替えの描画より先に走り、前の組織のままダッシュボードを mount する。
 
@@ -97,4 +99,4 @@ formal/org-switch/check.sh
 
 ## 同期した commit
 
-`8c50041`（2026-12-02 時点の main）。上の表のファイルについて、この commit でモデルとの対応を確かめた。表のファイルがこの commit より後に変わっていたら、`git log 8c50041..HEAD -- <表のファイル>` で差分を読み、モデルを見直す。見直してから、この行の commit を進める。
+`8c50041`（2026-12-02 時点の main）。上の表のファイルについて、この commit でモデルとの対応を確かめた。PR #142（組織切り替えの形式検証）のレビュー対応で、選択欄の経路の `switching` をコードに合わせて直したときも、表のファイルはこの commit から変わっていない。表のファイルがこの commit より後に変わっていたら、`git log 8c50041..HEAD -- <表のファイル>` で差分を読み、モデルを見直す。見直してから、この行の commit を進める。

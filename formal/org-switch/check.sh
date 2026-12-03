@@ -42,6 +42,7 @@ expectations=(
   "withCreate|noRequestForOtherOrg|pass"
   "withCreate|cacheHoldsOnlySelectedOrg|pass"
   "withCreateAnyOrder|noForeignLock|violated"
+  "withCreateAnyOrder|noForeignSave|violated"
   "withCreateAnyOrder|storeHoldsOnlySelectedOrg|violated"
   "withCreateAnyOrder|noRequestForOtherOrg|violated"
   "withCreateAnyOrder|cacheHoldsOnlySelectedOrg|violated"
