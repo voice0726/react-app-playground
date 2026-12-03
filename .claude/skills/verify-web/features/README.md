@@ -35,7 +35,7 @@ apps/web の利用者向け挙動を確かめるための索引である。操�
 ## Features
 
 - [タスクボード](./tasks-board.md): 選択欄とドラッグによる状態移動、タスク作成。journey: `journeys/tasks-board.mjs`（選択欄の移動と保存後の再取得）
-- [顧客](./customers.md): 一覧の検索・ソート・ページング、作成・編集・削除確認
+- [顧客](./customers.md): 一覧の検索・ソート・ページング、作成・編集・削除確認。journey: `journeys/customers-list-after-write.mjs`（作成・削除後の取り直しと末尾ページへの移動）
 - [請求書](./invoices.md): 作成と、送付済み・支払済み・キャンセルへの状態遷移
 - [チケット](./tickets.md): 作成・編集・削除、コメント、一覧の検索・状態フィルタ・ページング
 - [セッション](./session.md): サインアウトとログイン画面

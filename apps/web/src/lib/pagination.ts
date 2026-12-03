@@ -76,12 +76,14 @@ type PageQueryState<T> = {
 }
 
 // 削除や絞り込みで件数が減ると、URL のページが末尾を越える。そのときだけ移動先の末尾ページを返す
-// 再取得中のキャッシュは追加前の件数のことがあり、有効なページから戻してしまうので取得後だけ判定する
+// 次のときの件数は作成・削除の前のものでありうるので、有効なページから戻さないよう判定しない:
+// 再取得中・再取得の失敗後・作成や削除の保存中（その応答の後に取り直す）
 export function outOfRangeLastPage(
   requestedPage: number,
-  { data, isFetching, isPlaceholderData }: Omit<PageQueryState<unknown>, 'isError'>,
+  { data, isError, isFetching, isPlaceholderData }: PageQueryState<unknown>,
+  isSaving: boolean,
 ): number | undefined {
-  if (data === undefined || isPlaceholderData || isFetching) return undefined
+  if (data === undefined || isPlaceholderData || isFetching || isError || isSaving) return undefined
   const lastPage = pageCount(data.total, data.pageSize)
   return requestedPage > lastPage ? lastPage : undefined
 }

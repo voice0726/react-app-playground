@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { buildListUrl, failedToRefresh, outOfRangeLastPage, pageToShow, toListRequest } from './pagination'
 
 function fetched(total: number) {
-  return { data: { items: [], total, page: 3, pageSize: 10 }, isFetching: false, isPlaceholderData: false }
+  return { data: { items: [], total, page: 3, pageSize: 10 }, isError: false, isFetching: false, isPlaceholderData: false }
 }
 
 describe('一覧のページング条件', () => {
@@ -24,16 +24,22 @@ describe('一覧のページング条件', () => {
   })
 
   it('取得済みの最終ページを越えたときだけ移動先を返す', () => {
-    expect(outOfRangeLastPage(3, fetched(15))).toBe(2)
-    expect(outOfRangeLastPage(2, fetched(15))).toBeUndefined()
-    expect(outOfRangeLastPage(3, fetched(0))).toBe(1)
-    expect(outOfRangeLastPage(3, { ...fetched(15), isFetching: true, isPlaceholderData: true })).toBeUndefined()
+    expect(outOfRangeLastPage(3, fetched(15), false)).toBe(2)
+    expect(outOfRangeLastPage(2, fetched(15), false)).toBeUndefined()
+    expect(outOfRangeLastPage(3, fetched(0), false)).toBe(1)
+    expect(outOfRangeLastPage(3, { ...fetched(15), isFetching: true, isPlaceholderData: true }, false)).toBeUndefined()
   })
 
   it('再取得中のキャッシュでは、件数が古い可能性があるので移動しない', () => {
-    const stale = { data: { items: [], total: 10, page: 2, pageSize: 10 }, isFetching: true, isPlaceholderData: false }
+    expect(outOfRangeLastPage(2, { ...fetched(10), isFetching: true }, false)).toBeUndefined()
+  })
 
-    expect(outOfRangeLastPage(2, stale)).toBeUndefined()
+  it('再取得に失敗したキャッシュでは、件数が古い可能性があるので移動しない', () => {
+    expect(outOfRangeLastPage(2, { ...fetched(10), isError: true }, false)).toBeUndefined()
+  })
+
+  it('作成・削除の保存中は、応答の後に取り直すので移動しない', () => {
+    expect(outOfRangeLastPage(2, fetched(10), true)).toBeUndefined()
   })
 
   it('取得済みのページが無いときは、空のページを返して一覧を残す', () => {
