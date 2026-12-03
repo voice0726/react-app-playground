@@ -18,6 +18,8 @@ const currencyFormatter = new Intl.NumberFormat('ja-JP', {
 })
 
 export const Route = createFileRoute('/_authenticated/deals/$dealId')({
+  // 履歴メニューで別の案件の詳細へ直接移ると、開いたフォームが前の案件の値のまま残るため
+  remountDeps: ({ params }) => params.dealId,
   component: DealDetailRoute,
 })
 

@@ -7,45 +7,49 @@ import type { Deal } from '@/features/deals/types'
 
 import { dealKeys } from './queries'
 import { fetchOrganizationJson } from '@/lib/apiClient'
+import { refetchAfterWrite } from '@/lib/refetchAfterWrite'
 
 type UpdateDealInput = {
   id: string
   values: DealFormValues
 }
 
+function useRefetchDeals() {
+  const queryClient = useQueryClient()
+  return async () => {
+    await queryClient.invalidateQueries({ queryKey: dashboardKeys.all })
+    await refetchAfterWrite(queryClient, dealKeys.all)
+  }
+}
+
+// mutationKey は、保存中に一覧が末尾ページへ移らないよう route が useIsMutating で見る。
+// 失敗として届いてもサーバーでは保存済みのことがあるので、成否によらず取り直す
 export function useCreateDeal() {
   const { organization } = useOrganization()
-  const queryClient = useQueryClient()
+  const refetchDeals = useRefetchDeals()
 
   return useMutation({
+    mutationKey: dealKeys.all,
     mutationFn: (values: DealFormValues) =>
       fetchOrganizationJson<Deal>(organization.id, '/api/deals', {
         method: 'POST',
         body: JSON.stringify(values),
       }),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: dashboardKeys.all })
-      await queryClient.invalidateQueries({ queryKey: dealKeys.all })
-    },
+    onSettled: refetchDeals,
   })
 }
 
 export function useUpdateDeal() {
   const { organization } = useOrganization()
-  const queryClient = useQueryClient()
+  const refetchDeals = useRefetchDeals()
 
   return useMutation({
+    mutationKey: dealKeys.all,
     mutationFn: ({ id, values }: UpdateDealInput) =>
       fetchOrganizationJson<Deal>(organization.id, `/api/deals/${id}`, {
         method: 'PATCH',
         body: JSON.stringify(values),
       }),
-    onSuccess: async (_data, variables) => {
-      await queryClient.invalidateQueries({ queryKey: dashboardKeys.all })
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: dealKeys.all }),
-        queryClient.invalidateQueries({ queryKey: dealKeys.detail(variables.id, organization.id) }),
-      ])
-    },
+    onSettled: refetchDeals,
   })
 }

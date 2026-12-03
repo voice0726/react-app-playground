@@ -387,32 +387,32 @@ describe('invoice routes', () => {
       const oldRequest = new DeferredResponse()
       const newRequest = new DeferredResponse()
       let requestCount = 0
-      let newRequestSaved = false
+      const draftInvoice = {
+        id: 'invoice-001',
+        number: 'INV-2026-0001',
+        customerId: 'customer-001',
+        amount: 1200000,
+        issueDate: '2026-03-01',
+        dueDate: '2026-03-31',
+        status: 'draft',
+      }
+      // 保存の失敗後も一覧と詳細を取り直すので、表示を変えた状態はサーバーの状態としても返す
+      let serverStatus: string | undefined
       server.use(
         http.patch('*/api/invoices/:id', async () => {
           const request = requestCount++ === 0 ? oldRequest : newRequest
           request.notifyStarted()
           return request.response
         }),
+        http.get('*/api/invoices/invoice-001', () =>
+          serverStatus === undefined ? undefined : HttpResponse.json({ ...draftInvoice, status: serverStatus })),
       )
       const router = renderRoute('/invoices/invoice-001')
       fireEvent.click(await screen.findByRole('button', { name: '→ 支払済み' }))
       await oldRequest.started
 
       if (changedValue === 'status') {
-        const draftInvoice = {
-          id: 'invoice-001',
-          number: 'INV-2026-0001',
-          customerId: 'customer-001',
-          amount: 1200000,
-          issueDate: '2026-03-01',
-          dueDate: '2026-03-31',
-          status: 'draft',
-        }
-        // 古い要求の失敗の後の取り直しでは、サーバーもまだ下書きのままにする
-        server.use(http.get('*/api/invoices/invoice-001', () =>
-          HttpResponse.json({ ...draftInvoice, status: newRequestSaved ? 'sent' : 'draft' }),
-        ))
+        serverStatus = 'draft'
         queryClient.setQueryData(invoiceKeys.detail('invoice-001', testOrganization.id), draftInvoice)
         expect(await screen.findByRole('button', { name: '→ 送付済み' })).toBeTruthy()
       } else {
@@ -433,7 +433,7 @@ describe('invoice routes', () => {
       expect(screen.getByRole('button', { name: '→ 送付済み' }).hasAttribute('data-loading')).toBe(true)
       expect(screen.queryByText('請求書のステータスを更新できませんでした。もう一度お試しください。')).toBeNull()
 
-      newRequestSaved = true
+      if (changedValue === 'status') serverStatus = 'sent'
       newRequest.resolveResponse(
         HttpResponse.json({
           id: changedValue === 'invoiceId' ? 'invoice-003' : 'invoice-001',

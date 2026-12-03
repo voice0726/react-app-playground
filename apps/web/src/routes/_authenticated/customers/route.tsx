@@ -1,11 +1,12 @@
 import { useOrganization } from '@/lib/organization'
 import { Alert, Button, Group, Modal, Stack, Title } from '@mantine/core'
 import { useDisclosure } from '@mantine/hooks'
+import { useIsMutating } from '@tanstack/react-query'
 import { Navigate, Outlet, createFileRoute, useRouterState } from '@tanstack/react-router'
 import { useRef, useState } from 'react'
 
 import { useCreateCustomer } from '@/features/customers/api/mutations'
-import { useCustomerPage } from '@/features/customers/api/queries'
+import { customerKeys, useCustomerPage } from '@/features/customers/api/queries'
 import { CustomerForm } from '@/features/customers/components/CustomerForm'
 import { CustomerTable } from '@/features/customers/components/CustomerTable'
 import type { CustomerFormValues } from '@/features/customers/schemas/customer.schema'
@@ -34,6 +35,7 @@ function CustomersRoute() {
   const search = Route.useSearch()
   const request = toListRequest(search)
   const customersQuery = useCustomerPage(request)
+  const isSaving = useIsMutating({ mutationKey: customerKeys.all }) > 0
   const createCustomer = useCreateCustomer()
 
   const handleCreate = async (values: CustomerFormValues) => {
@@ -61,7 +63,7 @@ function CustomersRoute() {
     return <Outlet />
   }
 
-  const lastPage = outOfRangeLastPage(request.page, customersQuery)
+  const lastPage = outOfRangeLastPage(request.page, customersQuery, isSaving)
   if (lastPage !== undefined) {
     return <Navigate to="/customers" search={{ ...search, page: toPageParam(lastPage) }} replace />
   }

@@ -7,6 +7,7 @@ import type { Invoice, InvoiceStatus } from '@/features/invoices/types'
 
 import { invoiceKeys } from './queries'
 import { fetchOrganizationJson } from '@/lib/apiClient'
+import { refetchAfterWrite } from '@/lib/refetchAfterWrite'
 
 type UpdateInvoiceInput = {
   id: string
@@ -24,80 +25,72 @@ export type BulkInvoiceStatusInput = {
   to: 'sent' | 'paid'
 }
 
+function useRefetchInvoices() {
+  const queryClient = useQueryClient()
+  return async () => {
+    await queryClient.invalidateQueries({ queryKey: dashboardKeys.all })
+    await refetchAfterWrite(queryClient, invoiceKeys.all)
+  }
+}
+
+// mutationKey は、保存中に一覧が末尾ページへ移らないよう route が useIsMutating で見る。
+// 失敗として届いてもサーバーでは保存済みのことがあるので、成否によらず取り直す
 export function useCreateInvoice() {
   const { organization } = useOrganization()
-  const queryClient = useQueryClient()
+  const refetchInvoices = useRefetchInvoices()
 
   return useMutation({
+    mutationKey: invoiceKeys.all,
     mutationFn: (values: InvoiceFormValues) =>
       fetchOrganizationJson<Invoice>(organization.id, '/api/invoices', {
         method: 'POST',
         body: JSON.stringify(values),
       }),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: dashboardKeys.all })
-      await queryClient.invalidateQueries({ queryKey: invoiceKeys.all })
-    },
+    onSettled: refetchInvoices,
   })
 }
 
 export function useUpdateInvoice() {
   const { organization } = useOrganization()
-  const queryClient = useQueryClient()
+  const refetchInvoices = useRefetchInvoices()
 
   return useMutation({
+    mutationKey: invoiceKeys.all,
     mutationFn: ({ id, values }: UpdateInvoiceInput) =>
       fetchOrganizationJson<Invoice>(organization.id, `/api/invoices/${id}`, {
         method: 'PATCH',
         body: JSON.stringify(values),
       }),
-    onSuccess: async (_data, variables) => {
-      await queryClient.invalidateQueries({ queryKey: dashboardKeys.all })
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: invoiceKeys.all }),
-        queryClient.invalidateQueries({ queryKey: invoiceKeys.detail(variables.id, organization.id) }),
-      ])
-    },
+    onSettled: refetchInvoices,
   })
 }
 
 export function useAdvanceInvoiceStatus() {
   const { organization } = useOrganization()
-  const queryClient = useQueryClient()
+  const refetchInvoices = useRefetchInvoices()
 
   return useMutation({
+    mutationKey: invoiceKeys.all,
     mutationFn: ({ id, nextStatus }: AdvanceInvoiceStatusInput) =>
       fetchOrganizationJson<Invoice>(organization.id, `/api/invoices/${id}`, {
         method: 'PATCH',
         body: JSON.stringify({ status: nextStatus }),
       }),
-    // 応答が失われても保存されていることがあるので、失敗でも取り直す
-    onSettled: async (_data, _error, variables) => {
-      await queryClient.invalidateQueries({ queryKey: dashboardKeys.all })
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: invoiceKeys.all }),
-        queryClient.invalidateQueries({ queryKey: invoiceKeys.detail(variables.id, organization.id) }),
-      ])
-    },
+    onSettled: refetchInvoices,
   })
 }
 
 export function useBulkInvoiceStatus() {
   const { organization } = useOrganization()
-  const queryClient = useQueryClient()
+  const refetchInvoices = useRefetchInvoices()
 
   return useMutation({
+    mutationKey: invoiceKeys.all,
     mutationFn: (input: BulkInvoiceStatusInput) =>
       fetchOrganizationJson<{ items: Invoice[] }>(organization.id, '/api/invoices/bulk-status', {
         method: 'POST',
         body: JSON.stringify(input),
       }),
-    // 応答が失われても保存されていることがあるので、失敗でも取り直す
-    onSettled: async () => {
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: dashboardKeys.all }),
-        queryClient.invalidateQueries({ queryKey: invoiceKeys.all }),
-      ])
-    },
+    onSettled: refetchInvoices,
   })
 }

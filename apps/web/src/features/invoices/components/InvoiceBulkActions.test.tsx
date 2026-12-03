@@ -48,6 +48,7 @@ describe('一括変更に失敗した後の一覧', () => {
     await waitFor(() => expect(listRequests).toBeGreaterThan(requestsBefore))
     if (status === 500) {
       expect(alert.textContent).toContain('一括変更できませんでした')
+      // 失敗として届いてもサーバーでは保存済みのことがあるので、一覧は取り直し、選択は残す
       expect(screen.getByLabelText('INV-2026-0003 を選択')).toHaveProperty('checked', true)
       return
     }
