@@ -8,6 +8,7 @@ import { queryClient } from '@/lib/queryClient'
 import { invoiceKeys } from '@/features/invoices/api/queries'
 import { invoiceStatusLabels } from '@/features/invoices/types'
 import { useSessionStore } from '@/lib/stores/session.store'
+import { invoices } from '@/mocks/data/seed'
 import { server } from '@/mocks/server'
 import { routeTree } from '@/routeTree.gen'
 
@@ -321,6 +322,27 @@ describe('invoice routes', () => {
     expect(screen.queryByText('請求書を更新できませんでした。もう一度お試しください。')).toBeNull()
   })
 
+  it('shows the saved status without an error when the response is lost after saving', async () => {
+    const invoice = invoices.find((item) => item.id === 'invoice-003')!
+    let saved = false
+    server.use(
+      http.get('*/api/invoices/invoice-003', () =>
+        HttpResponse.json({ ...invoice, status: saved ? 'sent' : invoice.status }),
+      ),
+      http.patch('*/api/invoices/:id', () => {
+        saved = true
+        return HttpResponse.error()
+      }),
+    )
+    renderRoute('/invoices/invoice-003')
+
+    fireEvent.click(await screen.findByRole('button', { name: '→ 送付済み' }))
+
+    expect(await screen.findByRole('button', { name: '→ 支払済み' })).toBeTruthy()
+    await waitForMutationStatus('error')
+    expect(screen.queryByText('請求書のステータスを更新できませんでした。もう一度お試しください。')).toBeNull()
+  })
+
   it('clears a status error when the displayed invoice changes', async () => {
     server.use(
       http.patch('*/api/invoices/:id', () =>
@@ -333,7 +355,7 @@ describe('invoice routes', () => {
     fireEvent.click(transition)
     expect(await screen.findByText('請求書のステータスを更新できませんでした。もう一度お試しください。')).toBeTruthy()
 
-    queryClient.setQueryData(invoiceKeys.detail('invoice-001', testOrganization.id), {
+    const draftInvoice = {
       id: 'invoice-001',
       number: 'INV-2026-0001',
       customerId: 'customer-001',
@@ -341,12 +363,18 @@ describe('invoice routes', () => {
       issueDate: '2026-03-01',
       dueDate: '2026-03-31',
       status: 'draft',
-    })
+    }
+    // 失敗の後の取り直しでも下書きのままにし、失敗表示が作り直しで消えないようにする
+    server.use(http.get('*/api/invoices/invoice-001', () => HttpResponse.json(draftInvoice)))
+    queryClient.setQueryData(invoiceKeys.detail('invoice-001', testOrganization.id), draftInvoice)
     expect(await screen.findByRole('button', { name: '→ 送付済み' })).toBeTruthy()
     expect(screen.queryByText('請求書のステータスを更新できませんでした。もう一度お試しください。')).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: '→ 送付済み' }))
     expect(await screen.findByText('請求書のステータスを更新できませんでした。もう一度お試しください。')).toBeTruthy()
+    await waitForMutationStatus('error')
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0))
+    expect(screen.getByText('請求書のステータスを更新できませんでした。もう一度お試しください。')).toBeTruthy()
     await router.navigate({ to: '/invoices/$invoiceId', params: { invoiceId: 'invoice-003' } })
 
     expect(await screen.findByRole('button', { name: '→ 送付済み' })).toBeTruthy()
