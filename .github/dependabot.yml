@@ -2,7 +2,7 @@ version: 2
 updates:
   - package-ecosystem: npm
     directory: /
-    schedule: { interval: weekly }
+    schedule: { interval: daily }
     cooldown:
       default-days: 3
     groups:
@@ -16,6 +16,6 @@ updates:
         patterns: ['@mantine/*']
   - package-ecosystem: github-actions
     directory: /
-    schedule: { interval: weekly }
+    schedule: { interval: daily }
     cooldown:
       default-days: 3
