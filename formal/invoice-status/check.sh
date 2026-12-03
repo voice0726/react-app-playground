@@ -37,7 +37,7 @@ fi
 # 構成|性質|期待値（pass か violated）
 # allProperties は性質の論理積。破れたら個々の性質で流し直す。
 # faults の到達状態は reliable・guardedFaults を含むので、pass を期待する性質は faults だけで検査する。
-# violated の組は、見つかって直していない不具合（skill の「見つかった不具合」の I2・I3）
+# violated の組は、許容すると決めた挙動（skill の「許容している挙動」の I2・I3）
 expectations=(
   "faults|allProperties|pass"
   "reliable|bulkFailureReported|violated"
