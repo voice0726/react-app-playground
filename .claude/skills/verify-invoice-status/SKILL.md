@@ -93,7 +93,7 @@ formal/invoice-status/check.sh
    - 一括変更が先なら、PATCH は同じ状態への遷移として成功する
    - PATCH が先なら、一括変更は 409 になる
 4. PATCH の応答が通信の失敗として届く。`onSettled` が一覧と詳細の取り直しを始める
-5. 一括変更の応答（成功か 409）が届き、その `onSettled` が取り直しをやり直す（`invalidateQueries` の `cancelRefetch`）。手順 4 の取り直しを待っていた `invalidateQueries` は、取り消された時点で resolve する
+5. 一括変更の応答（成功か 409）が届き、その `onSettled` が取り直しをやり直す（`refetchAfterWrite` の `cancelQueries` と `invalidateQueries`）。手順 4 の取り直しを待っていた `invalidateQueries` は、取り消された時点で resolve する
 6. 遷移ボタンの `catch` が走り、「請求書のステータスを更新できませんでした。」が出る。バッジはまだ「下書き」のまま
 7. やり直した取り直しが届くと、バッジは「送付済み」になり、遷移ボタンが作り直されて失敗表示は消える
 
@@ -108,7 +108,8 @@ formal/invoice-status/check.sh
 | `apps/web/src/features/invoices/components/InvoiceStatusTransition.tsx` | `key`（`[invoiceId, status]`）、`handleAdvance` の `requestGeneration`・`setError`・`setPending`、Button の `loading` | `advance`・`settleWaiters`・`remountAdvance`・`UI_GUARD` |
 | `apps/web/src/features/invoices/hooks/useInvoiceBulkActions.ts` | `selectedTransition`・`setSelected`・`openConfirmation`・`confirm`・`confirmationIsCurrent`・`updateCurrent`（visitId）・`selectionIsInvalid`・`errorMessage` | `toggle`・`openDialog`・`closeDialog`・`confirm`・`newVisit`・`settleWaiters` |
 | `apps/web/src/features/invoices/components/InvoiceBulkActions.tsx`・`InvoiceTable.tsx` | 保存中のボタン・選択欄の無効化、`viewKey` | `bulkPendingHere`・`viewChange` |
-| `apps/web/src/features/invoices/api/mutations.ts` | `useAdvanceInvoiceStatus`・`useBulkInvoiceStatus` の `onSettled` | `responseOk`・`responseError`・`invalidateAll` |
+| `apps/web/src/features/invoices/api/mutations.ts` | `useAdvanceInvoiceStatus`・`useBulkInvoiceStatus` の `onSettled`（`useRefetchInvoices`） | `responseOk`・`responseError`・`invalidateAll` |
+| `apps/web/src/lib/refetchAfterWrite.ts` | `cancelQueries` の後に `invalidateQueries` すること | `restartFetch`・`invalidateAll` |
 | `apps/web/src/features/invoices/api/queries.ts` | `useInvoicePage`・`useInvoice`（`signal` を受け取ること） | `fetchRead`・`fetchResolve`・`fetchFail`・`unmountDetail` |
 | `apps/web/src/features/invoices/types/index.ts` | `getNextStatus` | `nextStatus` |
 | `apps/web/src/lib/apiClient.ts` | `requestJson` が通信の失敗を `ApiError(0)` にすること | `responseError` の `lost` |
@@ -156,4 +157,4 @@ formal/invoice-status/check.sh
 
 ## 同期した commit
 
-レビュー指摘に合わせてモデルの要求に id を足した commit（`fix: 請求書の状態遷移のモデルで同じ内容の要求がまとまる誤りを直す`）。`git log -1 --format=%h -- formal/invoice-status` で引ける。上の表のファイルについて、この commit でモデルとの対応を確かめた。表のファイルがこの commit より後に変わっていたら、`git log <commit>..HEAD -- <表のファイル>` で差分を読み、モデルを見直す。見直してから、この節の commit を進める。
+main（#143 の `refetchAfterWrite` と `mutationKey`）を取り込んだ後の commit（`fix: 請求書の状態遷移のモデルを main の取り直しの共通化に合わせる`）。`git log -1 --format=%h -- formal/invoice-status` で引ける。上の表のファイルについて、この commit でモデルとの対応を確かめた。表のファイルがこの commit より後に変わっていたら、`git log <commit>..HEAD -- <表のファイル>` で差分を読み、モデルを見直す。見直してから、この節の commit を進める。

@@ -114,13 +114,15 @@ module invoiceStatus {
     }
   }
 
-  // invalidateQueries の refetch: 実行中の取得を取り消して取り直す（cancelRefetch: true）
+  // 実行中の取得を取り消して取り直す。onSettled の refetchAfterWrite（lib/refetchAfterWrite.ts）が cancelQueries の後に
+  // invalidateQueries する。取り消された取得を待っていた invalidateQueries はその時点で resolve する
   pure def restartFetch(s: St, q: str): St = {
     pure val s1 = settleWaiters(s, q)
     if (q == "list") { ...s1, lq: { ...s1.lq, fetch: "sent" } } else { ...s1, dq: { ...s1.dq, fetch: "sent" } }
   }
 
-  // invalidateQueries({ queryKey: invoiceKeys.all }): 全部を古いと印を付け、active な query だけ取り直す
+  // refetchAfterWrite(queryClient, invoiceKeys.all): 全部を古いと印を付け、active な query だけ取り直す。
+  // inactive な詳細の取得は unmountDetail で取り消し済みなので、cancelQueries が inactive な取得を取り消す場面は無い
   pure def invalidateAll(s: St): St = {
     pure val s1 = { ...s, lq: { ...s.lq, stale: true }, dq: { ...s.dq, stale: true } }
     pure val s2 = restartFetch(s1, "list")
