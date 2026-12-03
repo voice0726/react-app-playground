@@ -34,8 +34,9 @@ module invoiceStatus {
   const MAX_FAULTS: int
 
   type Statuses = str -> str
+  // id は発行順の番号。reqs は集合なので、同じ内容の要求が 2 本あっても 1 つにまとまらないようにする
   type Req = {
-    kind: str, ids: Set[str], from: str, to: str, phase: str, waitOn: Set[str],
+    id: int, kind: str, ids: Set[str], from: str, to: str, phase: str, waitOn: Set[str],
     cur: bool, latest: bool, mountCur: bool, outcome: str, applied: bool,
   }
   type ListQ = { cache: Statuses, fetch: str, snap: Statuses, error: bool, stale: bool }
@@ -185,7 +186,7 @@ module invoiceStatus {
       st' = { ...st,
         issued: st.issued + 1,
         bulk: { ...st.bulk, dialog: false, result: "none", resultApplied: false },
-        reqs: st.reqs.union(Set({ kind: "bulk", ids: st.bulk.dIds, from: st.bulk.dFrom, to: st.bulk.dTo, phase: "sent",
+        reqs: st.reqs.union(Set({ id: st.issued, kind: "bulk", ids: st.bulk.dIds, from: st.bulk.dFrom, to: st.bulk.dTo, phase: "sent",
                                   waitOn: Set(), cur: true, latest: true, mountCur: true, outcome: "none", applied: false })),
       },
     } else st' = { ...st, bulk: { ...st.bulk, dialog: false } },
@@ -213,7 +214,7 @@ module invoiceStatus {
       issued: st.issued + 1,
       adv: { error: false, pending: true, errorApplied: false },
       reqs: st.reqs.map(r => if (r.kind == "advance") { ...r, latest: false } else r)
-              .union(Set({ kind: "advance", ids: Set(DETAIL), from: st.dq.cache, to: nextStatus(st.dq.cache), phase: "sent",
+              .union(Set({ id: st.issued, kind: "advance", ids: Set(DETAIL), from: st.dq.cache, to: nextStatus(st.dq.cache), phase: "sent",
                            waitOn: Set(), cur: true, latest: true, mountCur: false, outcome: "none", applied: false })),
     },
   }
