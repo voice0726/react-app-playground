@@ -27,8 +27,14 @@ module orgSwitch {
   const CREATE: bool
   // true: 選択欄の disabled と onChange の isMutating() === 0 の確認を外す（モデルの感度の確認用）
   const NO_GUARD: bool
-  // true: setSwitching(true) の描画が、router の描画・observer の通知による描画・利用者の次の操作より先に走ると仮定する。
-  // Scheduler の MessageChannel は setTimeout(0) より先に走り、操作は描画の後に届くことが多い
+  // true: activateOrganization の state の描画が、router の描画・observer の通知による描画・利用者の次の操作より先に走る。
+  // react-dom 19.3.1 では次の理由で成り立つ（.claude/skills/verify-org-switch/SKILL.md の「描画順の根拠」）。
+  //   - setSwitching・setSelectedId・setOpened はイベントの外で呼ばれ、DefaultLane（32）に入る
+  //   - router の store と query の observer は useSyncExternalStore で購読される。その更新は SyncLane（2）になる
+  //   - getHighestPriorityLanes は、保留中の SyncLane と DefaultLane を同じ描画にまとめる（lanes & 42）
+  //   - router の startTransition の更新は transition lane なので、DefaultLane より後に描画される
+  //   - 利用者の操作は、その描画までモーダルの overlay に遮られる。setOpened(false) も同じ描画で反映される
+  // false は、他の描画が保留中の state を含まずに走る順序も許す。React の lane の扱いが変わったときに破れる性質を示す
   const RENDER_FIRST: bool
 
   pure val ORGS = Set("A", "B")
@@ -92,6 +98,7 @@ module orgSwitch {
 
   def guardOk(st: S): bool = NO_GUARD or (not(st.mutCounted) and not(st.createCounted))
   // RENDER_FIRST のとき、selectedId と switching の描画が済むまで、他の描画と利用者の操作を止める。
+  // 止めた描画は、コードでは render と同じ描画に入る
   // await navigate が先に終わると setSwitching(true) と setSwitching(false) は 1 回の描画にまとまるので、
   // switching だけでなく selectedId の描画も待つ
   def renderedSwitchOk(st: S): bool = not(RENDER_FIRST) or (st.switching == st.rSwitching and st.selected == st.rSel)
@@ -207,14 +214,16 @@ module orgSwitch {
     s' = remount(s, s.selected, s.switching, s.routerPage),
   }
 
-  // router の store の更新による同期 lane の描画。OrganizationWorkspace の default lane の更新を含まない
+  // router の store の更新による描画のうち、OrganizationWorkspace の保留中の更新を含まないもの。
+  // react-dom 19.3.1 では起きないので、RENDER_FIRST が true の構成では renderedSwitchOk で止める
   action routerRender: bool = all {
     s.page != s.routerPage, renderedSwitchOk(s),
     s' = remount(s, s.rSel, s.rSwitching, s.routerPage),
   }
 
   // observer の通知（setTimeout(0)）による TasksRoute の描画と、その useEffect の setTasks。
-  // query が removeQueries で消えていれば、描画時に query を作り直して取得を始める
+  // query が removeQueries で消えていれば、描画時に query を作り直して取得を始める。
+  // 通知は useSyncExternalStore の SyncLane の更新なので、保留中の state があればそれも同じ描画に入る（RENDER_FIRST）
   action notifyRender: bool = all {
     s.notify, s.route != "none", renderedSwitchOk(s),
     val o = s.route
