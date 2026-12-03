@@ -5,7 +5,7 @@
 //            toListRequest（lib/pagination.ts）が作る request。f は検索語・並び順・表示件数・期限超過の組、
 //            p はページ。f を変える操作（検索欄の入力・列見出しのクリック・表示件数）は page を消して 1 に戻す
 //   cache  : TanStack Query の query cache。queryKey に request を含む（types/queryKeys.ts の page）ので、
-//            request ごとに別の entry になる
+//            request ごとに別の entry になる。entry は slot(request) で引く
 //   ph     : useQuery の placeholderData: keepPreviousData が出す仮のデータ（isPlaceholderData）
 //   lastWD : QueryObserver の #lastQueryWithDefinedData。keepPreviousData に渡る「前のデータ」の出どころ
 //   server : バックエンドが返す総件数を、絞り込みごとの最終ページ番号（pageCount）に直したもの
@@ -25,11 +25,14 @@ module listUrl {
   const MAX_PAGE: int
   // true: 絞り込みを 2 種にする。MAX_PAGE = 3 と組み合わせると状態数が大きく、10 分では終わらない
   const MULTI_FILTER: bool
+  // true: queryKey が page を含む（今のコード）。false は page を外した回帰で、ページ違いの request が同じ entry を共有する
+  const KEY_HAS_PAGE: bool
 
   type Key = { f: str, p: int }
   // fetch: "idle" / "sent"（要求を送った）/ "read"（サーバーが snap を読んだ）
+  // req: 実行中の取得が送った request。src: 今のデータを返した request
   // stale: staleTime（60 秒）が過ぎた。invalidated: invalidateQueries を受けた
-  type Entry = { has: bool, last: int, error: bool, fetch: str, snap: int, invalidated: bool, stale: bool }
+  type Entry = { has: bool, last: int, src: Key, error: bool, fetch: str, req: Key, snap: int, invalidated: bool, stale: bool }
   type Placeholder = { on: bool, key: Key, last: int }
   // usedInvalidated: 移動の根拠にしたデータが invalidate 済みで、まだ取り直せていない
   type Redirect = { fired: bool, from: Key, to: int, serverLast: int, usedInvalidated: bool }
@@ -42,9 +45,14 @@ module listUrl {
   pure val PAGES = 1.to(MAX_PAGE)
   pure val KEYS: Set[Key] = tuples(FILTERS, PAGES).map(t => { f: t._1, p: t._2 })
   pure val K0: Key = { f: "a", p: 1 }
-  pure val EMPTY: Entry = { has: false, last: 1, error: false, fetch: "idle", snap: 1, invalidated: false, stale: false }
+  pure val EMPTY: Entry = { has: false, last: 1, src: K0, error: false, fetch: "idle", req: K0, snap: 1, invalidated: false, stale: false }
   pure val NO_PH: Placeholder = { on: false, key: K0, last: 1 }
   pure val NO_REDIRECT: Redirect = { fired: false, from: K0, to: 1, serverLast: 1, usedInvalidated: false }
+
+  // request が使う cache の entry。queryKey に含まれない部分は同じ entry に寄る
+  pure def slot(k: Key): Key = if (KEY_HAS_PAGE) k else { ...k, p: 1 }
+  pure def entryOf(c: Key -> Entry, k: Key): Entry = c.get(slot(k))
+  pure def setEntry(c: Key -> Entry, k: Key, e: Entry): Key -> Entry = c.set(slot(k), e)
 
   var url: Key
   var cache: Key -> Entry
@@ -61,33 +69,36 @@ module listUrl {
   pure def pending(e: Entry): bool = not(e.has) and not(e.error)
   // isStaleByTime: データが無い・invalidate 済み・staleTime 超過のどれか
   pure def isStale(e: Entry): bool = not(e.has) or e.invalidated or e.stale
-  // fetchState: 取得を始めると fetchStatus が fetching になり、データが無ければ status が pending に戻る
-  pure def startFetch(e: Entry): Entry =
-    { ...e, fetch: "sent", error: if (e.has) e.error else false }
+  // fetchState: 取得を始めると fetchStatus が fetching になり、データが無ければ status が pending に戻る。
+  // queryFn は取得を始めた時点の request（k）を送る
+  pure def startFetch(e: Entry, k: Key): Entry =
+    { ...e, fetch: "sent", req: k, error: if (e.has) e.error else false }
 
   // QueryObserver.createResult の placeholderData の分岐。
   // 一度仮のデータを出したら、前の結果が仮である間はその値を使い続ける（memoize）
   def nextPh(u: Key, c: Key -> Entry): Placeholder =
-    val e = c.get(u)
+    val e = entryOf(c, u)
     if (e.has or not(pending(e))) NO_PH
     else if (ph.on) ph
-    else if (hasLastWD) { on: true, key: lastWD, last: c.get(lastWD).last }
+    else if (hasLastWD) { on: true, key: lastWD, last: entryOf(c, lastWD).last }
     else NO_PH
 
   // updateResult: 今の query にデータがあれば、それが次の「前のデータ」の出どころになる
-  def nextHasLastWD(u: Key, c: Key -> Entry): bool = hasLastWD or c.get(u).has
-  def nextLastWD(u: Key, c: Key -> Entry): Key = if (c.get(u).has) u else lastWD
+  def nextHasLastWD(u: Key, c: Key -> Entry): bool = hasLastWD or entryOf(c, u).has
+  def nextLastWD(u: Key, c: Key -> Entry): Key = if (entryOf(c, u).has) u else lastWD
 
   // outOfRangeLastPage: 取得済み（仮のデータでも取得中でも取得失敗後でもない）のデータで、
   // 作成・削除の保存中でもなく（useIsMutating）、要求ページが末尾を越えたとき
   def redirectDue: bool =
-    val e = cache.get(url)
+    val e = entryOf(cache, url)
     e.has and not(fetching(e)) and not(e.error) and mut == "none" and url.p > e.last
 
   // 各一歩の終わりに observer の結果（ph・lastWD）を計算し直す
-  // snap は fetch が "read" のときだけ意味を持つ。それ以外では 1 にそろえ、同じ状態を 1 つに数える
+  // snap と req は取得中だけ意味を持つ。それ以外では既定値にそろえ、同じ状態を 1 つに数える
   pure def normalize(c: Key -> Entry): Key -> Entry =
-    c.keys().mapBy(k => if (c.get(k).fetch == "read") c.get(k) else { ...c.get(k), snap: 1 })
+    c.keys().mapBy(k =>
+      val e = c.get(k)
+      { ...e, snap: if (e.fetch == "read") e.snap else 1, req: if (fetching(e)) e.req else K0 })
 
   action commit(u: Key, c: Key -> Entry, s: str -> int, m: str, r: Redirect): bool = all {
     url' = u, cache' = normalize(c), server' = s, mut' = m, redir' = r,
@@ -96,18 +107,21 @@ module listUrl {
 
   // observer が別の query へ移る。前の query は最後の observer を失い、signal を読んだ取得は
   // cancel({ revert: true }) で取り消される（fetchStatus は idle、データと invalidate の印は取得前のまま）。
-  // 移った先は stale なら取得を始める（shouldFetchOptionally）
+  // 移った先は stale なら取得を始める（shouldFetchOptionally）。
+  // 同じ entry のままなら observer は query を移らず、取得も始めない
   pure def switchCache(c: Key -> Entry, src: Key, dest: Key): Key -> Entry =
-    val left = c.set(src, { ...c.get(src), fetch: "idle" })
-    val e = left.get(dest)
-    if (isStale(e) and not(fetching(e))) left.set(dest, startFetch(e)) else left
+    if (slot(src) == slot(dest)) c
+    else
+      val left = setEntry(c, src, { ...entryOf(c, src), fetch: "idle" })
+      val e = entryOf(left, dest)
+      if (isStale(e) and not(fetching(e))) setEntry(left, dest, startFetch(e, dest)) else left
 
   action init =
     nondet sa = PAGES.oneOf()
     nondet sb = PAGES.oneOf()
     all {
     url' = K0,
-    cache' = KEYS.mapBy(k => if (k == K0) startFetch(EMPTY) else EMPTY),
+    cache' = normalize(setEntry(KEYS.mapBy(k => EMPTY), K0, startFetch(EMPTY, K0))),
     server' = serverOf(sa, sb),
     mut' = "none", redir' = NO_REDIRECT,
     ph' = NO_PH, hasLastWD' = false, lastWD' = K0,
@@ -124,25 +138,31 @@ module listUrl {
   // route.tsx: <Navigate to=... search={{ ...search, page: toPageParam(lastPage) }} replace />
   action redirect: bool = all {
     redirectDue,
-    val dest = { f: url.f, p: cache.get(url).last }
+    val e = entryOf(cache, url)
+    val dest = { f: url.f, p: e.last }
     commit(dest, switchCache(cache, url, dest), server, mut,
-      { fired: true, from: url, to: cache.get(url).last, serverLast: server.get(url.f),
-        usedInvalidated: cache.get(url).invalidated }),
+      { fired: true, from: url, to: e.last, serverLast: server.get(url.f),
+        usedInvalidated: e.invalidated }),
   }
 
+  // サーバーが取得の送った request を読む
   action serve: bool = all {
     not(redirectDue),
-    cache.get(url).fetch == "sent",
-    commit(url, cache.set(url, { ...cache.get(url), fetch: "read", snap: server.get(url.f) }), server, mut, NO_REDIRECT),
+    val e = entryOf(cache, url)
+    all {
+      e.fetch == "sent",
+      commit(url, setEntry(cache, url, { ...e, fetch: "read", snap: server.get(e.req.f) }), server, mut, NO_REDIRECT),
+    },
   }
 
   // 取得の成功: データを置き、invalidate の印と staleTime を消す
   action deliver: bool = all {
     not(redirectDue),
-    val e = cache.get(url)
+    val e = entryOf(cache, url)
     all {
       e.fetch == "read",
-      commit(url, cache.set(url, { ...e, fetch: "idle", has: true, last: e.snap, error: false, invalidated: false, stale: false }),
+      commit(url, setEntry(cache, url,
+        { ...e, fetch: "idle", has: true, last: e.snap, src: e.req, error: false, invalidated: false, stale: false }),
         server, mut, NO_REDIRECT),
     },
   }
@@ -151,8 +171,8 @@ module listUrl {
   action fetchFail: bool = all {
     FETCH_FAILURES,
     not(redirectDue),
-    fetching(cache.get(url)),
-    commit(url, cache.set(url, { ...cache.get(url), fetch: "idle", error: true }), server, mut, NO_REDIRECT),
+    fetching(entryOf(cache, url)),
+    commit(url, setEntry(cache, url, { ...entryOf(cache, url), fetch: "idle", error: true }), server, mut, NO_REDIRECT),
   }
 
   // staleTime が過ぎる
@@ -165,8 +185,8 @@ module listUrl {
   // refetchOnWindowFocus: stale なら取り直す。実行中の取得があればそれを共有する
   action focus: bool = all {
     not(redirectDue),
-    val e = cache.get(url)
-    all { isStale(e), not(fetching(e)), commit(url, cache.set(url, startFetch(e)), server, mut, NO_REDIRECT) },
+    val e = entryOf(cache, url)
+    all { isStale(e), not(fetching(e)), commit(url, setEntry(cache, url, startFetch(e, url)), server, mut, NO_REDIRECT) },
   }
 
   // 作成・削除の要求。確認ダイアログや作成フォームは一覧の画面にある。
@@ -194,7 +214,7 @@ module listUrl {
     not(redirectDue),
     mut == "committed",
     val marked = cache.keys().mapBy(k => { ...cache.get(k), invalidated: true })
-    commit(url, marked.set(url, startFetch(marked.get(url))), server, "none", NO_REDIRECT),
+    commit(url, setEntry(marked, url, startFetch(entryOf(marked, url), url)), server, "none", NO_REDIRECT),
   }
 
   // 応答の成功。onSettled が取り直す
@@ -212,12 +232,12 @@ module listUrl {
     mutCommit(sa, sb),
   }
 
-  // 画面に出ている一覧の出どころ。仮のデータなら isUpdating（aria-busy と半透明）で示される
-  def shownKey: Key = if (ph.on) ph.key else url
+  // 画面に出ている一覧を返した request。仮のデータなら isUpdating（aria-busy と半透明）で示される
+  def shownKey: Key = if (ph.on) ph.key else entryOf(cache, url).src
   def marked: bool = ph.on
 
   // 古い応答が今の条件の結果として出ない: 印の無い一覧は、URL の request に対する応答である
-  val unmarkedRowsMatchRequest = not(marked) implies shownKey == url
+  val unmarkedRowsMatchRequest = (not(marked) and entryOf(cache, url).has) implies shownKey == url
   // 末尾ページへの移動は、要求ページより前で 1 以上のページへ向かう。移動の連鎖は必ず止まる
   val redirectMovesBackward = redir.fired implies (1 <= redir.to and redir.to < redir.from.p)
   // 末尾ページへの移動は、その時点でサーバー上でも要求ページが範囲外のときだけ起きる
@@ -229,26 +249,30 @@ module listUrl {
   // 取得も作成・削除も末尾ページへの移動も終わり、取得エラーも出ていないとき、URL のページはサーバー上の範囲内にある。
   // redirectDue の状態は route が <Navigate> だけを描いている途中で、利用者には一覧が見えない
   val settledPageInRange =
-    val e = cache.get(url)
+    val e = entryOf(cache, url)
     (mut == "none" and e.has and not(fetching(e)) and not(e.error) and not(redirectDue))
       implies url.p <= server.get(url.f)
   // 同じ条件で、一覧の件数（最終ページ）はサーバーの今の件数と一致する。作成・削除の結果が一覧に出ている
   val settledTotalMatchesServer =
-    val e = cache.get(url)
+    val e = entryOf(cache, url)
     (mut == "none" and e.has and not(fetching(e)) and not(e.error) and not(redirectDue))
       implies e.last == server.get(url.f)
 }
 
 // 検査の構成。どの構成でどの性質を検査し、何を期待するかは check.sh の expectations にある
 module reliable {
-  import listUrl(FETCH_FAILURES = false, LOST_RESPONSE = false, MAX_PAGE = 2, MULTI_FILTER = true).*
+  import listUrl(FETCH_FAILURES = false, LOST_RESPONSE = false, MAX_PAGE = 2, MULTI_FILTER = true, KEY_HAS_PAGE = true).*
 }
 module chain {
-  import listUrl(FETCH_FAILURES = false, LOST_RESPONSE = false, MAX_PAGE = 3, MULTI_FILTER = false).*
+  import listUrl(FETCH_FAILURES = false, LOST_RESPONSE = false, MAX_PAGE = 3, MULTI_FILTER = false, KEY_HAS_PAGE = true).*
 }
 module fetchFailures {
-  import listUrl(FETCH_FAILURES = true, LOST_RESPONSE = false, MAX_PAGE = 2, MULTI_FILTER = true).*
+  import listUrl(FETCH_FAILURES = true, LOST_RESPONSE = false, MAX_PAGE = 2, MULTI_FILTER = true, KEY_HAS_PAGE = true).*
 }
 module lostResponse {
-  import listUrl(FETCH_FAILURES = false, LOST_RESPONSE = true, MAX_PAGE = 2, MULTI_FILTER = true).*
+  import listUrl(FETCH_FAILURES = false, LOST_RESPONSE = true, MAX_PAGE = 2, MULTI_FILTER = true, KEY_HAS_PAGE = true).*
+}
+// 回帰の検出用: queryKey から page を外すと、unmarkedRowsMatchRequest が破れることを確かめる
+module pageNotInKey {
+  import listUrl(FETCH_FAILURES = false, LOST_RESPONSE = false, MAX_PAGE = 2, MULTI_FILTER = false, KEY_HAS_PAGE = false).*
 }

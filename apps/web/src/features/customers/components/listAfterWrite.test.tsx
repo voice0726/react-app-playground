@@ -113,8 +113,10 @@ describe('作成・削除と重なった一覧の取得', () => {
   it('B3: 作成の応答より先に作成前の件数が届いても、実在するページから移さない', async () => {
     const list = holdFirstList(2)
     const post = deferred()
+    const postStarted = deferred()
     server.use(
       http.post('*/api/customers', async () => {
+        postStarted.release()
         const customer = addCustomer()
         await post.released
         return HttpResponse.json(customer, { status: 201 })
@@ -123,6 +125,8 @@ describe('作成・削除と重なった一覧の取得', () => {
     const router = renderRoute('/customers?page=2')
     await list.read
     await submitNewCustomer()
+    // フォームの検証は非同期なので、保存中になったこと（POST の到着）を待ってから応答を届ける
+    await postStarted.released
     list.release()
     // 作成前の件数（1 ページ分）の応答が届き、描画されるまで待つ
     expect(await screen.findByText('顧客が見つかりません。')).toBeTruthy()

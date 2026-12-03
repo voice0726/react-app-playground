@@ -13,7 +13,7 @@ description: 顧客・案件・請求書の一覧で、URL の検索・ソート
 
 | 性質（Quint の名前） | 平易な言い方 | 破れたときの害 |
 | --- | --- | --- |
-| `unmarkedRowsMatchRequest` | 古い応答が、今の検索・ソート・ページの結果として印なしで出ない。前の条件の行を出すときは「更新中」の表示（`aria-busy`・半透明）が付く | 利用者は前の条件の行を今の条件の結果と信じる |
+| `unmarkedRowsMatchRequest` | 古い応答が、今の検索・ソート・ページの結果として印なしで出ない。前の条件の行を出すときは「更新中」の表示（`aria-busy`・半透明）が付く。各 entry が記録した「データを返した request」（`src`）で判定する | 利用者は前の条件の行を今の条件の結果と信じる |
 | `redirectMovesBackward` | 末尾ページへの移動は、要求ページより前で 1 以上のページへ向かう | 移動が往復して止まらない、または 0 ページへ移る |
 | `redirectOnlyWhenOutOfRange` | 末尾ページへの移動は、その時点でサーバー上でも要求ページが範囲外のときだけ起きる | 実在するページを開いたのに、前のページへ黙って移される |
 | `settledPageInRange` | 取得も作成・削除も終わり取得エラーも無いとき、URL のページはサーバー上の範囲内にある | 範囲外の空のページが「見つかりません」と出たまま残る |
@@ -36,8 +36,9 @@ formal/list-url/check.sh
 | `chain` | `reliable` を絞り込み 1 種・ページ 1〜3 にしたもの | `unmarkedRowsMatchRequest`・`redirectMovesBackward`・`redirectOnlyWhenOutOfRange` が成り立つ（移動の連鎖を含む） |
 | `fetchFailures` | `reliable` に、取得が retry 後も失敗することを足す | `redirectMovesBackward` 以外の 5 性質が成り立つ |
 | `lostResponse` | `reliable` に、作成・削除がサーバーで保存された後に応答が失敗として届くことを足す | `redirectOnlyWhenOutOfRange`・`settledPageInRange`・`settledTotalMatchesServer` が成り立つ |
+| `pageNotInKey` | 回帰の検出用。queryKey から `page` を外し（`KEY_HAS_PAGE = false`）、ページ違いの request が同じ entry を共有する。絞り込み 1 種・ページ 1〜2 | `unmarkedRowsMatchRequest` が破れる（`violated`） |
 
-期待値はすべて `pass` である。新しい不具合が見つかって直さずに残すときは、その組を `violated` として期待値に固定し、下の「直した不具合」と同じ形で手順を書く。
+`pageNotInKey` 以外の期待値はすべて `pass` である。`pageNotInKey` は、性質が queryKey の回帰を検出できることを確かめる組で、`violated` が正しい。反例は「1 ページ目の取得中に 2 ページ目へ移ると、1 ページ目の応答が印なしで 2 ページ目として出る」である。新しい不具合が見つかって直さずに残すときは、その組を `violated` として期待値に固定し、下の「直した不具合」と同じ形で手順を書く。
 
 `verify` は実行のたびに、Apalache が同梱する protobuf についての脆弱性警告を出す。検査の結果には関係しない。
 
@@ -79,7 +80,7 @@ B2・B3 の修正の間、範囲外のページは「見つかりません」か
 | `apps/web/src/features/{customers,deals,invoices}/api/queries.ts` | `use*Page` の `queryKey`・`placeholderData: keepPreviousData`・`signal` | `cache`・`ph`・`switchCache` の取り消し |
 | `apps/web/src/features/{customers,deals,invoices}/api/mutations.ts` | `mutationKey: *Keys.all`・`onSettled` の `refetchAfterWrite(queryClient, *Keys.all)` | `mut`・`mutCommit`・`settleMutation` |
 | `apps/web/src/lib/refetchAfterWrite.ts` | `cancelQueries` の後に `invalidateQueries` | `settleMutation` |
-| `apps/web/src/types/queryKeys.ts` | `page` が request を key に含むこと | `cache` の key |
+| `apps/web/src/types/queryKeys.ts` | `page` が request を key に含むこと | `cache` の key（`slot`・`KEY_HAS_PAGE`） |
 | `apps/web/src/lib/queryClient.ts` | `staleTime`・`retry` | `age`・`focus`・`fetchFail` |
 | `pnpm-lock.yaml` | `@tanstack/query-core` の版（5.108.4 で確認） | `nextPh` の memoize、`switchCache` の `cancel({ revert: true })`、`settleMutation` が `cancelQueries` を要すること（データの無い取得の共有） |
 
@@ -100,6 +101,7 @@ B2・B3 の修正の間、範囲外のページは「見つかりません」か
 - 絞り込みの違いは「別の request で、件数が別に動く」ことだけを表す。検索語の中身や並び順の正しさは検査しない
 - 書き手はこの画面 1 つだけ。他の利用者の同時編集はモデルに無い。他の利用者の変更は取り直しを伴わないので、`staleTime` の間は一覧が古いままになる（未検査）
 - `unmarkedRowsMatchRequest` は、queryKey が request を含み、古い request の応答が別の entry に入る構造からほぼ直接従う。queryKey から request の一部を外す変更や、`placeholderData` を変える変更で意味を持つ
+- queryKey の回帰として表すのは `page` を外す場合（`pageNotInKey`）だけである。検索語など他の部分を外す変更は、`slot` を同じ形で変えてから検査する
 - 作成・削除・更新はまとめて「サーバーの件数を変え、応答の後に list の queryKey 全体を取り直す」一歩として扱う。同時に走る保存は 1 件までにしている
 - サーバーが保存を拒んだ応答（件数が変わらない失敗）はモデルに無い。取り直しは成功と同じく走るので、性質には効かないと考えられる
 - モデルは取り直しを始めた時点で保存中を終える（`mut` を `"none"` にする）。実際の `useIsMutating` は取り直しの終わりまで 0 にならないので、モデルは末尾ページへの移動を実際より早く許す。移動についての性質は、実際より厳しい条件で確かめている

@@ -53,6 +53,8 @@ expectations=(
   "lostResponse|redirectOnlyWhenOutOfRange|pass"
   "lostResponse|settledPageInRange|pass"
   "lostResponse|settledTotalMatchesServer|pass"
+  # 回帰の検出: queryKey から page を外すと破れる
+  "pageNotInKey|unmarkedRowsMatchRequest|violated"
 )
 status=0
 for entry in "${expectations[@]}"; do
