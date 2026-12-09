@@ -56,7 +56,8 @@ jobs:
       PLAYWRIGHT_HTML_OPEN: never
     container:
       image: mcr.microsoft.com/playwright:v1.65.1-noble
-      options: --shm-size=1g
+      # PID 1 の tail は zombie を回収しない。残った vite の zombie が Vite の lock を生存扱いにする
+      options: --shm-size=1g --init
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -176,7 +177,8 @@ jobs:
       PLAYWRIGHT_HTML_OPEN: never
     container:
       image: mcr.microsoft.com/playwright:v1.65.1-noble
-      options: --shm-size=1g
+      # PID 1 の tail は zombie を回収しない。残った vite の zombie が Vite の lock を生存扱いにする
+      options: --shm-size=1g --init
     steps:
       - uses: actions/checkout@v7.0.1
         with:
