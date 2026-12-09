@@ -42,6 +42,18 @@ function mockFetch(handlers) {
 const predicate = (name, probability) => ({ type: 'predicate', name, probability });
 const baseEnv = { GITHUB_TOKEN: 'gh-token', GITHUB_REPOSITORY: 'owner/repo' };
 const pullRequest = { number: 7, head: { sha: 'head-sha' }, title: 'chore(deps): bump jsdom', body: 'Release notes', user: { login: 'dependabot[bot]' } };
+const DEPS_SHA = 'a'.repeat(40);
+const depsPull = { ...pullRequest, head: { sha: DEPS_SHA }, base: { ref: 'main' } };
+
+// deps-risk は workflow_run で動き、前段の request.json と API で引いた PR を照合する
+function depsRiskEnv({ request = { number: 7, head_sha: DEPS_SHA }, triggerHeadSha = DEPS_SHA } = {}) {
+  return {
+    ...baseEnv,
+    OPENAI_API_KEY: 'sk-test',
+    GITHUB_EVENT_PATH: eventFile({ workflow_run: { head_sha: triggerHeadSha }, repository: { default_branch: 'main' } }),
+    DEPS_RISK_REQUEST: eventFile(request),
+  };
+}
 
 test('pnpm lockfile の差分からパッケージの版の変化を抜き出す', () => {
   assert.deepEqual(depsRisk.summarizeLockPatch(LOCK_PATCH), [
@@ -101,11 +113,11 @@ test('Dependabot の PR を判定し、ルーブリックの点数と分布を s
   };
   const { fetchImpl, calls } = mockFetch([
     ['/pulls/7/files', () => [200, files]],
+    ['/pulls/7', () => [200, depsPull]],
     ['/v1/decisions', () => [200, { answers: [score, predicate('major_bump', 0.97), predicate('breaking_notes', 0.7), predicate('runtime_requirement', 0.4)] }]],
     ['/check-runs', () => [201, {}]],
   ]);
-  const env = { ...baseEnv, OPENAI_API_KEY: 'sk-test', GITHUB_EVENT_PATH: eventFile({ pull_request: pullRequest }) };
-  await run({ mode: 'deps-risk', env, fetchImpl, log: () => {} });
+  await run({ mode: 'deps-risk', env: depsRiskEnv(), fetchImpl, log: () => {} });
 
   const decision = calls.find((call) => call.url.includes('/v1/decisions'));
   const changed = decision.body.input[1].content.find((part) => part.text.startsWith('<<<changed files>>>')).text;
@@ -114,6 +126,7 @@ test('Dependabot の PR を判定し、ルーブリックの点数と分布を s
   assert.equal(decision.body.questions[0].levels.length, 5);
   const check = calls.find((call) => call.url.includes('/check-runs'));
   assert.equal(check.body.name, 'decision/deps-risk');
+  assert.equal(check.body.head_sha, DEPS_SHA);
   assert.equal(check.body.output.title, 'リスク 2.60 / 4（最有力: High）');
   assert.match(check.body.output.summary, /\| 3: High \| 0\.65 \|/);
 });
@@ -137,13 +150,35 @@ test('check run を作れなくても例外を投げない', async () => {
   assert.ok(logs.some((line) => line.includes('::warning::')));
 });
 
-test('依存更新でない PR は API を呼ばず neutral にする', async () => {
-  const { fetchImpl, calls } = mockFetch([['/check-runs', () => [201, {}]]]);
-  const env = { ...baseEnv, OPENAI_API_KEY: 'sk-test', GITHUB_EVENT_PATH: eventFile({ pull_request: { ...pullRequest, user: { login: 'voice0726' } } }) };
-  const result = await run({ mode: 'deps-risk', env, fetchImpl, log: () => {} });
+test('依存更新でない Devin の PR は Decisions API を呼ばず neutral にする', async () => {
+  const devinPull = { ...depsPull, title: 'fix: 日付ピッカー', user: { login: 'devin-ai-integration[bot]' } };
+  const { fetchImpl, calls } = mockFetch([['/pulls/7', () => [200, devinPull]], ['/check-runs', () => [201, {}]]]);
+  const result = await run({ mode: 'deps-risk', env: depsRiskEnv(), fetchImpl, log: () => {} });
   assert.equal(result.title, '判定対象外');
-  assert.equal(calls.length, 1);
+  assert.equal(calls.at(-1).body.head_sha, DEPS_SHA);
+  assert.ok(!calls.some((call) => call.url.includes('/v1/decisions')));
 });
+
+const rejectedRequests = [
+  ['PR 番号が整数でない', { request: { number: '7', head_sha: DEPS_SHA } }, false],
+  ['PR 番号が 0 以下', { request: { number: 0, head_sha: DEPS_SHA } }, false],
+  ['head SHA が 40 桁の 16 進でない', { request: { number: 7, head_sha: 'head-sha' }, triggerHeadSha: 'head-sha' }, false],
+  ['head SHA が起動元 run と違う', { triggerHeadSha: 'b'.repeat(40) }, false],
+  ['PR の head が進んでいる', { pull: { ...depsPull, head: { sha: 'c'.repeat(40) } } }, true],
+  ['PR の base が既定ブランチでない', { pull: { ...depsPull, base: { ref: 'release' } } }, true],
+  ['PR の作成者が判定対象でない', { pull: { ...depsPull, user: { login: 'voice0726' } } }, true],
+];
+
+for (const [name, { pull = depsPull, ...options }, fetchesPull] of rejectedRequests) {
+  test(`deps-risk の request を照合できないときは check を付けない: ${name}`, async () => {
+    const logs = [];
+    const { fetchImpl, calls } = mockFetch([['/pulls/7', () => [200, pull]], ['/check-runs', () => [201, {}]]]);
+    const result = await run({ mode: 'deps-risk', env: depsRiskEnv(options), fetchImpl, log: (line) => logs.push(line) });
+    assert.equal(result, null);
+    assert.deepEqual(calls.map((call) => call.url.replace('https://api.github.com/repos/owner/repo', '')), fetchesPull ? ['/pulls/7'] : []);
+    assert.ok(logs.some((line) => line.startsWith('::warning::')));
+  });
+}
 
 test('全質問が回答拒否なら neutral にし、どのリクエストにも期限を付ける', async () => {
   const refusals = pullfrogVerdict.QUESTIONS.map(({ name }) => ({ type: 'refusal', name }));

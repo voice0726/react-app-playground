@@ -92,6 +92,9 @@ export function githubClient({ token, repository, fetchImpl = fetch }) {
   }
 
   return {
+    getPull(number) {
+      return request('GET', `/pulls/${number}`);
+    },
     async listPullFiles(number) {
       const files = [];
       for (let page = 1; page <= 10; page += 1) {

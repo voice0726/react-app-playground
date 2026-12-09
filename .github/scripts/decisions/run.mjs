@@ -1,4 +1,5 @@
 // 使い方: node run.mjs <pullfrog-verdict|deps-risk>
+// deps-risk は workflow_run で動き、前段が残した request.json のパスを DEPS_RISK_REQUEST で受け取る。
 // 比較用の段階なので、どの経路でも check は success か neutral にし、プロセスは 0 で終える。
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -9,6 +10,7 @@ import * as pullfrogVerdict from './pullfrog-verdict.mjs';
 const MODES = {
   'pullfrog-verdict': {
     checkName: pullfrogVerdict.CHECK_NAME,
+    resolveTarget: ({ event }) => event.pull_request,
     async prepare({ event }) {
       const reviewBody = event.review?.body ?? '';
       if (!reviewBody.trim()) return { skip: 'レビュー本文が空のため判定していません。' };
@@ -20,11 +22,18 @@ const MODES = {
   },
   'deps-risk': {
     checkName: depsRisk.CHECK_NAME,
-    async prepare({ event, github }) {
-      if (!depsRisk.isDependencyPr(event.pull_request)) return { skip: '依存更新の PR ではないため判定していません。' };
-      const files = await github.listPullFiles(event.pull_request.number);
+    resolveTarget: ({ event, env, github }) =>
+      depsRisk.resolvePullRequest({
+        request: JSON.parse(fs.readFileSync(env.DEPS_RISK_REQUEST, 'utf8')),
+        triggerHeadSha: event.workflow_run?.head_sha,
+        baseRef: event.repository?.default_branch,
+        github,
+      }),
+    async prepare({ pullRequest, github }) {
+      if (!depsRisk.isDependencyPr(pullRequest)) return { skip: '依存更新の PR ではないため判定していません。' };
+      const files = await github.listPullFiles(pullRequest.number);
       return {
-        request: depsRisk.buildRequest({ pullRequest: event.pull_request, files }),
+        request: depsRisk.buildRequest({ pullRequest, files }),
         summarize: (answers) => depsRisk.summarize({ answers, files }),
       };
     },
@@ -36,14 +45,22 @@ export async function run({ mode, env, fetchImpl = fetch, log = console.log }) {
   if (!config) throw new Error(`未知のモードです: ${mode}`);
   const event = JSON.parse(fs.readFileSync(env.GITHUB_EVENT_PATH, 'utf8'));
   const github = githubClient({ token: env.GITHUB_TOKEN, repository: env.GITHUB_REPOSITORY, fetchImpl });
-  const headSha = event.pull_request.head.sha;
+  let pullRequest;
+  try {
+    pullRequest = await config.resolveTarget({ event, env, github });
+  } catch (error) {
+    // 照合できない PR の head には check を付けない
+    log(`::warning::判定対象の PR を確かめられないため判定しません: ${error.message}`);
+    return null;
+  }
+  const headSha = pullRequest.head.sha;
 
   let result;
   if (!env.OPENAI_API_KEY) {
     result = { conclusion: 'neutral', title: 'secret 未設定', summary: 'OPENAI_API_KEY が設定されていないため判定していません。' };
   } else {
     try {
-      const prepared = await config.prepare({ event, github });
+      const prepared = await config.prepare({ event, pullRequest, github });
       if (prepared.skip) {
         result = { conclusion: 'neutral', title: '判定対象外', summary: prepared.skip };
       } else {
