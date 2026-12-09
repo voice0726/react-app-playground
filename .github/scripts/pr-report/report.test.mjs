@@ -225,6 +225,24 @@ test('run は push 由来の run では API を呼ばない', async () => {
   assert.equal(calls.length, 0);
 });
 
+test('run は deps-risk 後段の run なら run-name の head SHA から PR を引いて報告する', async () => {
+  const handlers = [['GET', `/commits/${SHA}/pulls`, () => [200, [{ number: 7, state: 'open' }]]], ...prHandlers()];
+  const { fetchImpl, calls } = mockFetch(handlers);
+  const depsRisk = { event: 'workflow_run', path: '.github/workflows/decisions-deps-risk.yml', head_sha: 'f'.repeat(40), display_title: `decision/deps-risk ${SHA}`, pull_requests: [] };
+  await run({ env: env({ workflow_run: depsRisk }), fetchImpl, log: () => {} });
+  assert.ok(calls.some((call) => call.url.includes(`/commits/${SHA}/check-runs`)));
+  assert.ok(calls.some((call) => call.method === 'POST'));
+});
+
+test('run は deps-risk 後段以外の workflow_run や run-name が形式外の run では API を呼ばない', async () => {
+  const base = { event: 'workflow_run', path: '.github/workflows/decisions-deps-risk.yml', head_sha: SHA, display_title: `decision/deps-risk ${SHA}` };
+  for (const workflowRun of [{ ...base, path: '.github/workflows/other.yml' }, { ...base, display_title: 'decision/deps-risk main' }]) {
+    const { fetchImpl, calls } = mockFetch([]);
+    assert.equal(await run({ env: env({ workflow_run: workflowRun }), fetchImpl, log: () => {} }), null);
+    assert.equal(calls.length, 0);
+  }
+});
+
 test('run はログを取得できなくても job のリンクを載せて投稿する', async () => {
   const handlers = prHandlers().map((handler) => (handler[1] === '/actions/jobs/1/logs' ? ['GET', handler[1], () => [410, 'gone']] : handler));
   const { fetchImpl, calls } = mockFetch(handlers);

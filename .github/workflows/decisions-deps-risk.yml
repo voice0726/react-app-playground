@@ -1,4 +1,6 @@
 name: Decisions deps-risk
+# PR Report がこの run から判定対象の head SHA を読むため、形式を変えるときは report.mjs も合わせる
+run-name: decision/deps-risk ${{ github.event.workflow_run.head_sha }}
 
 # Decisions の pull_request run が残した判定対象を受け取り、decision/deps-risk の check を PR の head に付ける。
 # workflow_run は既定ブランチの定義で動くので、pull_request_target を使わずに secret と checks: write を使える。
@@ -17,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     concurrency:
-      group: decisions-deps-risk-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+      group: decisions-deps-risk-${{ github.event.workflow_run.head_sha }}
       cancel-in-progress: true
     permissions:
       actions: read
