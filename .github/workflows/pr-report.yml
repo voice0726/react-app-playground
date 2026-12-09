@@ -5,19 +5,20 @@ name: PR Report
 # PR 側のコードは checkout も実行もしない。報告スクリプトは既定ブランチから取る。
 on:
   workflow_run:
-    workflows: [CI and Deploy, Decisions]
+    workflows: [CI and Deploy, Decisions, Decisions deps-risk]
     types: [completed]
 
 permissions: {}
 
 jobs:
   report:
-    if: contains(fromJSON('["pull_request","pull_request_target","pull_request_review"]'), github.event.workflow_run.event)
+    if: contains(fromJSON('["pull_request","pull_request_target","pull_request_review","workflow_run"]'), github.event.workflow_run.event)
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    # 毎回全 run を読み直して本文を作るので、待ち行列の古い実行は捨ててよい
+    # 毎回全 run を読み直して本文を作るので、待ち行列の古い実行は捨ててよい。
+    # deps-risk の後段は既定ブランチで動くため、PR ごとに分かれる run-name で group を分ける
     concurrency:
-      group: pr-report-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+      group: pr-report-${{ github.event.workflow_run.event == 'workflow_run' && github.event.workflow_run.display_title || format('{0}-{1}', github.event.workflow_run.head_repository.full_name, github.event.workflow_run.head_branch) }}
       cancel-in-progress: false
     permissions:
       actions: read

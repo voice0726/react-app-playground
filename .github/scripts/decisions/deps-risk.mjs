@@ -72,6 +72,20 @@ export function isDependencyPr(pullRequest) {
   return false;
 }
 
+// 前段の pull_request run が残す request は PR 側から書き換えられるため、API で引き直した PR と照合できたときだけ判定する
+export async function resolvePullRequest({ request, triggerHeadSha, baseRef, github }) {
+  const number = request?.number;
+  const headSha = request?.head_sha;
+  if (!Number.isSafeInteger(number) || number <= 0) throw new Error('request の PR 番号が正の整数ではありません');
+  if (typeof headSha !== 'string' || !/^[0-9a-f]{40}$/.test(headSha)) throw new Error('request の head SHA の形式が不正です');
+  if (headSha !== triggerHeadSha) throw new Error('request の head SHA が起動元 run の head SHA と一致しません');
+  const pull = await github.getPull(number);
+  if (pull.head?.sha !== headSha) throw new Error(`#${number} の head が request の head SHA と一致しません（後続の push で置き換わった可能性があります）`);
+  if (pull.base?.ref !== baseRef) throw new Error(`#${number} の base が ${baseRef} ではありません`);
+  if (!DEPENDENCY_AUTHORS.includes(pull.user?.login)) throw new Error(`#${number} の作成者が判定対象ではありません`);
+  return pull;
+}
+
 export function summarizeLockPatch(patch) {
   const changes = new Map();
   for (const line of patch.split('\n')) {

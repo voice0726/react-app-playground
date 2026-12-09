@@ -13,6 +13,9 @@ const WORKFLOWS = new Map([
   ['.github/workflows/decisions.yml', 'Decisions'],
 ]);
 const PR_EVENTS = new Set(['pull_request', 'pull_request_target', 'pull_request_review']);
+// decision/deps-risk の後段は既定ブランチの head で動くため、判定した PR の head SHA を run-name から受け取る
+const DEPS_RISK_WORKFLOW = '.github/workflows/decisions-deps-risk.yml';
+const DEPS_RISK_TITLE = /^decision\/deps-risk ([0-9a-f]{40})$/;
 const LOG_LINES = 40;
 // 失敗 job がいくつ重なっても、表・artifact・Decisions の判定を本文の上限内に残すための予算
 const LOG_LINE_CHARS = 500;
@@ -236,11 +239,20 @@ async function upsertComment(github, number, body) {
   return (await github.post(`/issues/${number}/comments`, { body })).id;
 }
 
+export function reportTarget(run) {
+  if (PR_EVENTS.has(run.event)) return run;
+  if (run.event === 'workflow_run' && run.path === DEPS_RISK_WORKFLOW) {
+    const headSha = DEPS_RISK_TITLE.exec(run.display_title ?? '')?.[1];
+    if (headSha) return { head_sha: headSha, pull_requests: [] };
+  }
+  return null;
+}
+
 export async function run({ env, fetchImpl = fetch, log = console.log }) {
   const event = JSON.parse(fs.readFileSync(env.GITHUB_EVENT_PATH, 'utf8'));
-  const trigger = event.workflow_run;
-  if (!PR_EVENTS.has(trigger.event)) {
-    log(`PR 由来の run ではないため報告しません（event: ${trigger.event}）`);
+  const trigger = reportTarget(event.workflow_run);
+  if (!trigger) {
+    log(`PR 由来の run ではないため報告しません（event: ${event.workflow_run.event}）`);
     return null;
   }
   const github = githubClient({ token: env.GITHUB_TOKEN, repository: env.GITHUB_REPOSITORY, fetchImpl });
