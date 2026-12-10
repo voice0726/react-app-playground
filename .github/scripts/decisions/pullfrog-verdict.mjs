@@ -1,4 +1,4 @@
-import { answersByName, formatProbability, truncate, untrustedInput } from './lib.mjs';
+import { answersByName, formatProbability, inlineCode, truncate, untrustedInput } from './lib.mjs';
 
 export const CHECK_NAME = 'decision/pullfrog-verdict';
 const REVIEW_LIMIT = 100000;
@@ -54,6 +54,11 @@ export function legacyMarkers(reviewBody) {
   return ALERT_MARKERS.filter((marker) => (reviewBody ?? '').includes(marker));
 }
 
+function formatReviewUrl(reviewUrl) {
+  const value = String(reviewUrl ?? '');
+  return /^https?:\/\/[^\s<>`]+$/.test(value) ? value : inlineCode(value);
+}
+
 export function summarize({ answers, reviewBody, reviewUrl }) {
   const byName = answersByName(QUESTIONS, answers);
   const blocks = byName.blocks_merge;
@@ -70,7 +75,7 @@ export function summarize({ answers, reviewBody, reviewUrl }) {
     '',
     `現行の文字列判定（${ALERT_MARKERS.join(' / ')}）: ${markers.length ? `あり（${markers.join(', ')}）` : 'なし'}`,
     '',
-    `対象レビュー: ${reviewUrl}`,
+    `対象レビュー: ${formatReviewUrl(reviewUrl)}`,
   ].join('\n');
   return { title, summary };
 }
