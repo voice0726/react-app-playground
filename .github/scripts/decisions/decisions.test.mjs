@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import * as depsRisk from './deps-risk.mjs';
+import { buildStepSummary, createDecision, DecisionsError, truncate, truncateInline } from './lib.mjs';
 import * as pullfrogVerdict from './pullfrog-verdict.mjs';
 import { run } from './run.mjs';
 
@@ -196,4 +197,250 @@ test('全質問が回答拒否なら neutral にし、どのリクエストに�
 test('回答拒否のときは title で分かるようにする', () => {
   const answers = pullfrogVerdict.QUESTIONS.map(({ name }) => ({ type: 'refusal', name }));
   assert.equal(pullfrogVerdict.summarize({ answers, reviewBody: '', reviewUrl: 'u' }).title, '判定できませんでした（回答拒否）');
+});
+
+test('GITHUB_STEP_SUMMARY に判定結果とリクエスト・レスポンスの生データを折りたたみで書き出す', async () => {
+  const summaryPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'decisions-summary-')), 'summary.md');
+  const review = {
+    body: '> [!IMPORTANT]\n> ```js\n> bad()\n> ```\n> </details>',
+    html_url: 'https://example.test/review',
+  };
+  const apiResponse = {
+    id: 'dec_123',
+    model: 'gpt-6-luna',
+    answers: [
+      predicate('blocks_merge', 0.91),
+      predicate('correctness', 0.8),
+      predicate('security', 0.05),
+      predicate('compatibility', 0.1),
+    ],
+  };
+  const { fetchImpl } = mockFetch([
+    ['/v1/decisions', () => [200, apiResponse]],
+    ['/check-runs', () => [201, {}]],
+  ]);
+  const env = {
+    ...baseEnv,
+    OPENAI_API_KEY: 'sk-test',
+    GITHUB_STEP_SUMMARY: summaryPath,
+    GITHUB_EVENT_PATH: eventFile({ pull_request: { ...pullRequest, head: { sha: DEPS_SHA } }, review }),
+  };
+  await run({ mode: 'pullfrog-verdict', env, fetchImpl, log: () => {} });
+
+  const written = fs.readFileSync(summaryPath, 'utf8');
+  assert.match(written, /### decision\/pullfrog-verdict: 止めるべき指摘の確率 0\.91/);
+  assert.match(written, /対象 PR: #7（`aaaaaaa`）/);
+  assert.match(written, /<details><summary>モデルに渡した入力テキスト<\/summary>/);
+  assert.match(written, /<details><summary>Decisions API リクエスト JSON<\/summary>/);
+  assert.match(written, /<details><summary>Decisions API レスポンス JSON<\/summary>/);
+  assert.match(written, /"id": "dec_123"/);
+  // レビュー本文に ``` が含まれるため、4 本以上のバッククォートで囲まれる
+  assert.match(written, /````text\n\[developer\]/);
+});
+
+test('Decisions API が失敗したときも GITHUB_STEP_SUMMARY にリクエストとエラー応答の生データを残す', async () => {
+  const summaryPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'decisions-summary-')), 'summary.md');
+  const { fetchImpl } = mockFetch([
+    ['/v1/decisions', () => [500, { error: { message: 'boom', code: 'internal_error' } }]],
+    ['/check-runs', () => [201, {}]],
+  ]);
+  const env = {
+    ...baseEnv,
+    OPENAI_API_KEY: 'sk-test',
+    GITHUB_STEP_SUMMARY: summaryPath,
+    GITHUB_EVENT_PATH: eventFile({ pull_request: pullRequest, review: { body: 'ok', html_url: 'u' } }),
+  };
+  await run({ mode: 'pullfrog-verdict', env, fetchImpl, log: () => {} });
+
+  const written = fs.readFileSync(summaryPath, 'utf8');
+  assert.match(written, /<details><summary>Decisions API リクエスト JSON<\/summary>/);
+  assert.match(written, /<details><summary>Decisions API レスポンス（HTTP 500）<\/summary>/);
+  assert.match(written, /"code": "internal_error"/);
+});
+
+test('buildStepSummary は上限バイト数を超える生データを切り詰めつつ details とフェンスを閉じる', () => {
+  const huge = 'あ'.repeat(5000);
+  const rawRequest = {
+    model: 'gpt-6-luna',
+    questions: [],
+    input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: huge }] }],
+  };
+  const markdown = buildStepSummary({
+    checkName: 'decision/deps-risk',
+    pullNumber: 7,
+    headSha: DEPS_SHA,
+    title: 'リスク 0.00 / 4',
+    summary: '概要',
+    rawRequest,
+    rawResponse: { json: { answers: [] } },
+    maxBytes: 4000,
+  });
+  assert.ok(Buffer.byteLength(markdown, 'utf8') <= 4000);
+  assert.equal((markdown.match(/<details>/g) ?? []).length, 3);
+  assert.equal((markdown.match(/<\/details>/g) ?? []).length, 3);
+  assert.match(markdown, /文字を省略]/);
+});
+
+test('GITHUB_STEP_SUMMARY に書き込めなくても警告を出して check run の作成を続ける', async () => {
+  const logs = [];
+  const dirAsFile = fs.mkdtempSync(path.join(os.tmpdir(), 'decisions-summary-dir-'));
+  const { fetchImpl, calls } = mockFetch([['/check-runs', () => [201, {}]]]);
+  const env = {
+    ...baseEnv,
+    GITHUB_STEP_SUMMARY: dirAsFile,
+    GITHUB_EVENT_PATH: eventFile({ pull_request: pullRequest, review: { body: 'x' } }),
+  };
+  const result = await run({ mode: 'pullfrog-verdict', env, fetchImpl, log: (line) => logs.push(line) });
+  assert.equal(result.conclusion, 'neutral');
+  assert.equal(calls.length, 1);
+  assert.ok(logs.some((line) => line.includes('::warning::Job Summary を書き込めませんでした')));
+});
+
+test('HTTP 200 の応答本文が null でも DecisionsError として扱い、GITHUB_STEP_SUMMARY に応答を残す', async () => {
+  const summaryPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'decisions-summary-')), 'summary.md');
+  const { fetchImpl, calls } = mockFetch([
+    ['/v1/decisions', () => [200, null]],
+    ['/check-runs', () => [201, {}]],
+  ]);
+  const env = {
+    ...baseEnv,
+    OPENAI_API_KEY: 'sk-test',
+    GITHUB_STEP_SUMMARY: summaryPath,
+    GITHUB_EVENT_PATH: eventFile({ pull_request: pullRequest, review: { body: 'ok', html_url: 'u' } }),
+  };
+  const result = await run({ mode: 'pullfrog-verdict', env, fetchImpl, log: () => {} });
+  assert.equal(result.conclusion, 'neutral');
+  assert.equal(calls.at(-1).body.output.title, '判定に失敗しました');
+
+  const written = fs.readFileSync(summaryPath, 'utf8');
+  assert.match(written, /<details><summary>Decisions API レスポンス（HTTP 200）<\/summary>\n\n```json\nnull\n```/);
+});
+
+test('変更ファイル名やエラー応答にコードフェンスや HTML があっても概要から後続の details を壊さない', async () => {
+  const maliciousFile = { filename: 'dir/```evil\n</details>/package.json', additions: 1, deletions: 1, patch: '+{}' };
+  const score = {
+    type: 'score',
+    name: 'breaking_risk',
+    score: 0.1,
+    confidence: 0.9,
+    probabilities: [0.9, 0.1, 0, 0, 0].map((probability, value) => ({ value, label: 'x', probability })),
+  };
+  const depsSummaryPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'decisions-summary-')), 'deps.md');
+  const { fetchImpl: depsFetch } = mockFetch([
+    ['/pulls/7/files', () => [200, [maliciousFile]]],
+    ['/pulls/7', () => [200, depsPull]],
+    ['/v1/decisions', () => [200, { answers: [score, predicate('major_bump', 0), predicate('breaking_notes', 0), predicate('runtime_requirement', 0)] }]],
+    ['/check-runs', () => [201, {}]],
+  ]);
+  await run({ mode: 'deps-risk', env: { ...depsRiskEnv(), GITHUB_STEP_SUMMARY: depsSummaryPath }, fetchImpl: depsFetch, log: () => {} });
+  const depsWritten = fs.readFileSync(depsSummaryPath, 'utf8');
+  // ファイル名は改行を除いた単一行の 4 バッククォート code span に閉じ込められる
+  assert.match(depsWritten, /入力に使った変更ファイル: ````dir\/```evil <\/details>\/package\.json````/);
+
+  const errSummaryPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'decisions-summary-')), 'err.md');
+  const { fetchImpl: errFetch } = mockFetch([
+    ['/v1/decisions', () => [500, { detail: '```md\nunclosed </details>' }]],
+    ['/check-runs', () => [201, {}]],
+  ]);
+  await run({
+    mode: 'pullfrog-verdict',
+    env: {
+      ...baseEnv,
+      OPENAI_API_KEY: 'sk-test',
+      GITHUB_STEP_SUMMARY: errSummaryPath,
+      GITHUB_EVENT_PATH: eventFile({ pull_request: pullRequest, review: { body: 'ok', html_url: 'u' } }),
+    },
+    fetchImpl: errFetch,
+    log: () => {},
+  });
+  const errWritten = fs.readFileSync(errSummaryPath, 'utf8');
+  const beforeDetails = errWritten.split('<details>')[0];
+  assert.match(beforeDetails, /````text\nDecisions API が 500 を返しました:/);
+  assert.ok(beforeDetails.trimEnd().endsWith('````'));
+});
+
+test('buildStepSummary は概要自体が maxBytes を超えるときも最終出力を maxBytes 以下に収める', () => {
+  const markdown = buildStepSummary({
+    checkName: 'decision/deps-risk',
+    pullNumber: 7,
+    headSha: DEPS_SHA,
+    title: 'リスク 0.00 / 4',
+    summary: 'あ'.repeat(7000),
+    rawRequest: { model: 'gpt-6-luna', questions: [], input: [] },
+    rawResponse: { json: { answers: [] } },
+    maxBytes: 4000,
+  });
+  assert.ok(Buffer.byteLength(markdown, 'utf8') <= 4000);
+  assert.ok(!markdown.includes('\uFFFD'));
+  assert.equal((markdown.match(/```/g) ?? []).length % 2, 0);
+});
+
+test('truncate と truncateInline はサロゲートペアの途中で切らず置換文字を生まない', () => {
+  const cut2 = truncate('a🤖b', 2);
+  const cut3 = truncate('a🤖b', 3);
+  assert.ok(cut2.startsWith('a\n\n[... 3 文字を省略]'));
+  assert.ok(cut3.startsWith('a🤖\n\n[... 1 文字を省略]'));
+  assert.equal(truncateInline('a🤖b', 2), 'a…');
+  assert.equal(truncateInline('a🤖b', 3), 'a🤖…');
+  for (const sample of [cut2, cut3, truncateInline('a🤖b', 2), truncateInline('a🤖b', 3)]) {
+    assert.ok(!Buffer.from(sample, 'utf8').toString('utf8').includes('\uFFFD'));
+  }
+});
+
+test('createDecision は質問と異なる型の回答や分布項目が欠けた score 回答を DecisionsError にする', async () => {
+  const wrongType = {
+    answers: [
+      { type: 'score', score: 0.5, confidence: 0.9, probabilities: [{ value: 0, label: 'None', probability: 1 }] },
+      predicate('correctness', 0.1),
+      predicate('security', 0.1),
+      predicate('compatibility', 0.1),
+    ],
+  };
+  let captured = null;
+  const { fetchImpl: fetchWrong } = mockFetch([['/v1/decisions', () => [200, wrongType]]]);
+  await assert.rejects(
+    createDecision({
+      apiKey: 'sk-test',
+      input: [],
+      questions: pullfrogVerdict.QUESTIONS,
+      fetchImpl: fetchWrong,
+      onResponse: (received) => {
+        captured = received;
+      },
+    }),
+    DecisionsError,
+  );
+  assert.equal(captured?.ok, false);
+  assert.equal(captured?.status, 200);
+
+  const missingDistFields = {
+    answers: [
+      { type: 'score', score: 1, confidence: 0.5, probabilities: [0.2, 0.2, 0.2, 0.2, 0.2].map((probability) => ({ probability })) },
+      predicate('major_bump', 0.1),
+      predicate('breaking_notes', 0.1),
+      predicate('runtime_requirement', 0.1),
+    ],
+  };
+  const { fetchImpl: fetchMissing } = mockFetch([['/v1/decisions', () => [200, missingDistFields]]]);
+  await assert.rejects(
+    createDecision({
+      apiKey: 'sk-test',
+      input: [],
+      questions: depsRisk.QUESTIONS,
+      fetchImpl: fetchMissing,
+    }),
+    DecisionsError,
+  );
+});
+
+test('buildStepSummary は受信した生テキストの安全整数範囲を超える数値も丸めずに整形する', () => {
+  const markdown = buildStepSummary({
+    checkName: 'decision/pullfrog-verdict',
+    pullNumber: 7,
+    headSha: DEPS_SHA,
+    title: '止めるべき指摘の確率 0.10',
+    summary: '概要',
+    rawResponse: { ok: true, status: 200, text: '{"trace_id":9007199254740993,"answers":[]}' },
+  });
+  assert.match(markdown, /"trace_id": 9007199254740993/);
 });

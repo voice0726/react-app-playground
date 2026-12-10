@@ -1,10 +1,11 @@
-import { answersByName, formatProbability, truncate, untrustedInput } from './lib.mjs';
+import { answersByName, formatProbability, inlineCode, truncate, truncateInline, untrustedInput } from './lib.mjs';
 
 export const CHECK_NAME = 'decision/deps-risk';
 export const DEPENDENCY_AUTHORS = ['dependabot[bot]', 'devin-ai-integration[bot]'];
 const BODY_LIMIT = 100000;
 const MANIFEST_PATCH_LIMIT = 20000;
 const LOCK_PACKAGES_LIMIT = 200;
+const FILES_SUMMARY_LIMIT = 20;
 
 const MANIFEST = /(^|\/)(package\.json|go\.mod|pom\.xml|build\.gradle(\.kts)?|Cargo\.toml|pyproject\.toml)$|^\.github\/workflows\/[^/]+\.ya?ml$/;
 const LOCKFILE = /(^|\/)(pnpm-lock\.yaml|package-lock\.json|yarn\.lock|go\.sum|Cargo\.lock|uv\.lock|poetry\.lock|gradle\.lockfile)$/;
@@ -135,6 +136,20 @@ export function buildRequest({ pullRequest, files }) {
   };
 }
 
+function levelLabel(item) {
+  const known = Number.isInteger(item?.value) ? LEVELS[item.value]?.label : undefined;
+  return known ?? inlineCode(truncateInline(item?.label ?? '', 40)).replaceAll('|', '\\|');
+}
+
+function formatChangedFiles(files) {
+  if (files.length === 0) return '(なし)';
+  const listed = files.slice(0, FILES_SUMMARY_LIMIT).map((file) => inlineCode(truncateInline(file.filename, 100)));
+  if (files.length > FILES_SUMMARY_LIMIT) {
+    listed.push(`ほか ${files.length - FILES_SUMMARY_LIMIT} 件`);
+  }
+  return listed.join(', ');
+}
+
 export function summarize({ answers, files }) {
   const byName = answersByName(QUESTIONS, answers);
   const risk = byName.breaking_risk;
@@ -142,8 +157,13 @@ export function summarize({ answers, files }) {
   let distribution = [];
   if (risk?.type === 'score') {
     const top = risk.probabilities.reduce((best, item) => (item.probability > best.probability ? item : best));
-    title = `リスク ${risk.score.toFixed(2)} / ${LEVELS.length - 1}（最有力: ${top.label}）`;
-    distribution = ['', '| 水準 | 確率 |', '| --- | --- |', ...risk.probabilities.map((p) => `| ${p.value}: ${p.label} | ${p.probability.toFixed(2)} |`)];
+    title = `リスク ${risk.score.toFixed(2)} / ${LEVELS.length - 1}（最有力: ${LEVELS[top.value]?.label ?? truncateInline(top.label, 40)}）`;
+    distribution = [
+      '',
+      '| 水準 | 確率 |',
+      '| --- | --- |',
+      ...risk.probabilities.map((p) => `| ${Number.isInteger(p.value) ? p.value : inlineCode(p.value).replaceAll('|', '\\|')}: ${levelLabel(p)} | ${p.probability.toFixed(2)} |`),
+    ];
   }
   const summary = [
     '比較用の判定です。マージの可否には使っていません。',
@@ -153,7 +173,7 @@ export function summarize({ answers, files }) {
     ...QUESTIONS.map(({ name }) => `| ${LABELS[name]} | ${formatProbability(byName[name])} |`),
     ...distribution,
     '',
-    `入力に使った変更ファイル: ${files.map((file) => file.filename).join(', ') || '(なし)'}`,
+    `入力に使った変更ファイル: ${formatChangedFiles(files)}`,
   ].join('\n');
   return { title, summary };
 }

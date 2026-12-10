@@ -3,7 +3,7 @@
 // 比較用の段階なので、どの経路でも check は success か neutral にし、プロセスは 0 で終える。
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { createDecision, githubClient } from './lib.mjs';
+import { buildDecisionPayload, buildStepSummary, createDecision, fenced, githubClient } from './lib.mjs';
 import * as depsRisk from './deps-risk.mjs';
 import * as pullfrogVerdict from './pullfrog-verdict.mjs';
 
@@ -56,6 +56,8 @@ export async function run({ mode, env, fetchImpl = fetch, log = console.log }) {
   const headSha = pullRequest.head.sha;
 
   let result;
+  let rawRequest = null;
+  let rawResponse = null;
   if (!env.OPENAI_API_KEY) {
     result = { conclusion: 'neutral', title: 'secret 未設定', summary: 'OPENAI_API_KEY が設定されていないため判定していません。' };
   } else {
@@ -64,12 +66,37 @@ export async function run({ mode, env, fetchImpl = fetch, log = console.log }) {
       if (prepared.skip) {
         result = { conclusion: 'neutral', title: '判定対象外', summary: prepared.skip };
       } else {
-        const decision = await createDecision({ apiKey: env.OPENAI_API_KEY, fetchImpl, ...prepared.request });
+        rawRequest = buildDecisionPayload(prepared.request);
+        const decision = await createDecision({
+          apiKey: env.OPENAI_API_KEY,
+          fetchImpl,
+          ...prepared.request,
+          onResponse: (received) => {
+            rawResponse = received;
+          },
+        });
         const judged = decision.answers.some((answer) => answer.type !== 'refusal');
         result = { conclusion: judged ? 'success' : 'neutral', ...prepared.summarize(decision.answers) };
       }
     } catch (error) {
-      result = { conclusion: 'neutral', title: '判定に失敗しました', summary: `判定中にエラーが起きました。\n\n${error.message}` };
+      result = { conclusion: 'neutral', title: '判定に失敗しました', summary: `判定中にエラーが起きました。\n\n${fenced(error.message)}` };
+    }
+  }
+
+  if (env.GITHUB_STEP_SUMMARY) {
+    try {
+      const stepSummary = buildStepSummary({
+        checkName: config.checkName,
+        pullNumber: pullRequest.number,
+        headSha,
+        title: result.title,
+        summary: result.summary,
+        rawRequest,
+        rawResponse,
+      });
+      fs.appendFileSync(env.GITHUB_STEP_SUMMARY, stepSummary, 'utf8');
+    } catch (error) {
+      log(`::warning::Job Summary を書き込めませんでした: ${error.message}`);
     }
   }
 
