@@ -56,9 +56,11 @@ jobs:
     if: github.event_name == 'pull_request_review' && github.event.review.user.login == 'pullfrog[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # pullfrog がレビューを 1 件投稿すると、この workflow が同時に 2 本起動する。
+    # 同じレビューの判定は最後の 1 本だけ残し、別のレビューの判定は取り消さない
     concurrency:
-      group: decisions-pullfrog-verdict-${{ github.event.pull_request.number }}
-      cancel-in-progress: false
+      group: decisions-pullfrog-verdict-${{ github.event.pull_request.number }}-${{ github.event.review.id }}
+      cancel-in-progress: true
     permissions:
       checks: write
       contents: read

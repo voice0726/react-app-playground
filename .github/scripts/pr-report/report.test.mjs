@@ -51,6 +51,18 @@ test('latestRuns は workflow と event ごとに最新の run だけを残し�
   assert.deepEqual(runs.map((item) => item.id), [3, 2]);
 });
 
+test('latestRuns は concurrency で中止された run より、ID が小さくても中止以外の run を選ぶ', () => {
+  const runs = latestRuns([
+    { id: 10, path: DECISIONS, event: 'pull_request_review', status: 'completed', conclusion: 'success' },
+    { id: 11, path: DECISIONS, event: 'pull_request_review', status: 'completed', conclusion: 'cancelled' },
+    { id: 20, path: CI, event: 'pull_request', status: 'completed', conclusion: 'cancelled' },
+    { id: 21, path: CI, event: 'pull_request', status: 'in_progress', conclusion: null },
+    { id: 30, path: DECISIONS, event: 'pull_request', status: 'completed', conclusion: 'cancelled' },
+    { id: 31, path: DECISIONS, event: 'pull_request', status: 'completed', conclusion: 'cancelled' },
+  ]);
+  assert.deepEqual(runs.map((item) => item.id), [21, 10, 31]);
+});
+
 test('latestDecisions は判定スクリプトが作った check run の最新だけを残す', () => {
   const decisions = latestDecisions([
     { id: 1, name: 'decision/deps-risk', output: { title: '古い判定' } },

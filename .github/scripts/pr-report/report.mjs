@@ -70,13 +70,16 @@ export function statusLabel({ status, conclusion }) {
   return STATUS_LABELS[conclusion] ?? conclusion;
 }
 
-// 同じ workflow・同じ event の run は、concurrency で中止されたものも含めて最新の 1 件だけを使う
+// 同じ workflow・同じ event の run は最新の 1 件だけを使う。
+// concurrency で中止された run は、後から起動した run より ID が大きいことがあるので、中止以外の run を優先する
 export function latestRuns(runs) {
   const latest = new Map();
+  const kept = (run) => run.conclusion !== 'cancelled';
+  const newer = (a, b) => (kept(a) === kept(b) ? a.id > b.id : kept(a));
   for (const run of runs) {
     if (!WORKFLOWS.has(run.path) || !PR_EVENTS.has(run.event)) continue;
     const key = `${run.path}|${run.event}`;
-    if (!latest.has(key) || latest.get(key).id < run.id) latest.set(key, run);
+    if (!latest.has(key) || newer(run, latest.get(key))) latest.set(key, run);
   }
   const order = [...WORKFLOWS.keys()];
   return [...latest.values()].sort((a, b) => order.indexOf(a.path) - order.indexOf(b.path) || a.id - b.id);
