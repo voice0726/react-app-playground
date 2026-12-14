@@ -21,7 +21,7 @@
     "knip": "knip"
   },
   "devDependencies": {
-    "@playwright/test": "1.65.2",
+    "@playwright/test": "1.66.0",
     "knip": "6.53.0",
     "lefthook": "2.3.2",
     "turbo": "2.11.14"
