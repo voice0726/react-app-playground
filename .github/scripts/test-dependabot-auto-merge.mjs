@@ -33,12 +33,25 @@ function runMerge(script, scenario, runs, mergeSha = 'merge-sha', mainSha = 'mai
       'HEAD^2') if [ "$SCENARIO" = wrong-head ]; then echo wrong-head; else echo expected-sha; fi ;;
       *) return 1 ;;
     esac
-  }\npnpm() { printf '%s\\n' "$*" >&2; touch "$REQUESTED_FILE.validated"; [ "$SCENARIO" != broken-lock ]; }\nsleep() { :; }\n`;
+  }\npnpm() {
+    if [ -n "\${GH_TOKEN+x}" ] || [ -n "\${GITHUB_TOKEN+x}" ]; then
+      echo 'pnpm must not receive GitHub tokens' >&2
+      return 1
+    fi
+    if [ "$#" -ne 4 ] || [ "$1" != install ] || [ "$2" != --frozen-lockfile ] || [ "$3" != --ignore-scripts ] || [ "$4" != --ignore-pnpmfile ]; then
+      echo 'pnpm install safety options do not match' >&2
+      return 1
+    fi
+    printf '%s\\n' "$*" >&2
+    touch "$REQUESTED_FILE.validated"
+    [ "$SCENARIO" != broken-lock ]
+  }\nsleep() { :; }\n`;
   const requested = fs.mkdtempSync(path.join(os.tmpdir(), 'pr55-request-'));
   const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', mock + script], {
     encoding: 'utf8',
     env: {
-      ...process.env, SCENARIO: scenario, MOCK_PR: JSON.stringify(pr),
+      ...process.env, GH_TOKEN: 'dummy-gh-token', GITHUB_TOKEN: 'dummy-github-token',
+      SCENARIO: scenario, MOCK_PR: JSON.stringify(pr),
       MOCK_RUNS: runs, MAIN_SHA: mainSha, GITHUB_REPOSITORY: 'example/project',
       PR_URL: 'https://github.com/example/project/pull/1', PR_HEAD_SHA: 'expected-sha', PR_NUMBER: '1',
       GITHUB_OUTPUT: '/dev/null', REQUESTED_FILE: path.join(requested, 'requested'),
@@ -87,6 +100,7 @@ for (const file of ['ci.yml', 'dependabot-auto-merge.yml']) {
     if (scenario === 'push') entry.event = 'push';
     const response = (scenario === 'second-page' ? '{"workflow_runs":[]}\n' : '') + JSON.stringify({ workflow_runs: runs });
     const result = runMerge(combined, scenario, response);
+    assert.doesNotMatch(result.stderr, /pnpm must not receive GitHub tokens|pnpm install safety options do not match/, `${file}: ${scenario}`);
     assert.equal(result.stderr.includes('workflow run'), requested, `${file}: ${scenario} dispatch`);
     assert.equal(result.status === 0, !['checks-fail', 'stale-head', 'stale-base', 'base-changed', 'wrong-head', 'broken-lock', 'unmerged', 'dispatch-fail', 'invisible'].includes(scenario), `${file}: ${scenario}: ${result.stderr}`);
     if (requested) {
