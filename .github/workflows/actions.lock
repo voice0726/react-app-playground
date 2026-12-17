@@ -15,7 +15,10 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'actions/upload-artifact@v7.0.2'
     '.github/workflows/dependabot-auto-merge.yml':
+        - 'actions/checkout@v7.0.1'
+        - 'actions/setup-node@v7.2.0'
         - 'dependabot/fetch-metadata@v3.1.0'
+        - 'pnpm/action-setup@v6.1.1'
     '.github/workflows/pr-report.yml':
         - 'actions/checkout@v7.0.1'
     '.github/workflows/pullfrog.yml':
