@@ -89,7 +89,8 @@ jobs:
     outputs:
       merged: ${{ steps.merge.outputs.merged }}
     concurrency:
-      group: dependabot-merge-runtime-${{ github.event.pull_request.number }}
+      group: dependabot-merge-main
+      queue: max
       cancel-in-progress: false
     permissions:
       actions: write
@@ -109,7 +110,7 @@ jobs:
           fi
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
-      - id: merge
+      - id: ready
         name: 本番依存の patch/minor を E2E・VRT 通過後に squash マージする
         if: >-
           (steps.metadata.outputs.update-type == 'version-update:semver-patch'
@@ -118,6 +119,53 @@ jobs:
           && steps.metadata.outputs.dependency-type != 'direct:development'
         run: |
           gh pr checks "$PR_URL" --required --watch --fail-fast
+          echo 'ready=true' >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+      - uses: actions/checkout@v7.0.1
+        if: steps.ready.outputs.ready == 'true'
+        with:
+          ref: refs/pull/${{ github.event.pull_request.number }}/merge
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@v7.2.0
+        if: steps.ready.outputs.ready == 'true'
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v6.1.1
+        if: steps.ready.outputs.ready == 'true'
+      - id: merge
+        name: 最新 main との仮マージを検証して squash マージする
+        if: steps.ready.outputs.ready == 'true'
+        run: |
+          base_sha=$(git rev-parse HEAD^1)
+          head_sha=$(git rev-parse HEAD^2)
+          if [ "$head_sha" != "$PR_HEAD_SHA" ]; then
+            echo 'PR head changed; refusing to merge' >&2
+            exit 1
+          fi
+          current_main() {
+            gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha'
+          }
+          request_rebase() {
+            gh pr comment "$PR_URL" --body '@dependabot rebase' || true
+          }
+          if [ "$(current_main)" != "$base_sha" ]; then
+            echo 'Merge candidate is stale; refusing to merge' >&2
+            request_rebase
+            exit 1
+          fi
+          if ! (unset GH_TOKEN GITHUB_TOKEN; pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile); then
+            echo 'Merge candidate lockfile/install validation failed' >&2
+            request_rebase
+            exit 1
+          fi
+          if [ "$(current_main)" != "$base_sha" ]; then
+            echo 'main changed during validation; refusing to merge' >&2
+            request_rebase
+            exit 1
+          fi
           gh pr merge --squash --match-head-commit "$PR_HEAD_SHA" "$PR_URL"
           echo 'merged=true' >> "$GITHUB_OUTPUT"
         env:
