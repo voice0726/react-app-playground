@@ -46,7 +46,7 @@
     "zustand": "5.1.0"
   },
   "devDependencies": {
-    "@cloudflare/vitest-plugin": "1.10.4",
+    "@cloudflare/vitest-plugin": "1.11.3",
     "@playwright/test": "1.66.0",
     "@tanstack/router-plugin": "1.170.1",
     "@testing-library/react": "16.3.3",
