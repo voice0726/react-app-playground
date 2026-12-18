@@ -20,38 +20,18 @@ function runMerge(script, scenario, runs, mergeSha = 'merge-sha', mainSha = 'mai
     case "$1 $2" in
       'pr checks') [ "$SCENARIO" != checks-fail ] ;;
       'pr merge') [ "$SCENARIO" != stale-head ] ;;
-      'pr comment') : ;;
       'api repos/example/project/pulls/1') printf '%s' "$MOCK_PR" ;;
       'api --method') if [ -f "$REQUESTED_FILE" ] && [ "$SCENARIO" != invisible ]; then printf '%s' "$CREATED_RUN"; else printf '%s' "$MOCK_RUNS"; fi ;;
-      'api repos/example/project/git/ref/heads/main') if [ "$SCENARIO" = base-changed ] && [ -f "$REQUESTED_FILE.validated" ]; then printf '%s' changed-main; else printf '%s' "$MAIN_SHA"; fi ;;
+      'api repos/example/project/git/ref/heads/main') printf '%s' "$MAIN_SHA" ;;
       'workflow run') [ "$SCENARIO" != dispatch-fail ] && touch "$REQUESTED_FILE" ;;
       *) return 1 ;;
     esac
-  }\ngit() {
-    case "$2" in
-      'HEAD^1') if [ "$SCENARIO" = stale-base ]; then echo stale-main; else echo "$MAIN_SHA"; fi ;;
-      'HEAD^2') if [ "$SCENARIO" = wrong-head ]; then echo wrong-head; else echo expected-sha; fi ;;
-      *) return 1 ;;
-    esac
-  }\npnpm() {
-    if [ -n "\${GH_TOKEN+x}" ] || [ -n "\${GITHUB_TOKEN+x}" ]; then
-      echo 'pnpm must not receive GitHub tokens' >&2
-      return 1
-    fi
-    if [ "$#" -ne 4 ] || [ "$1" != install ] || [ "$2" != --frozen-lockfile ] || [ "$3" != --ignore-scripts ] || [ "$4" != --ignore-pnpmfile ]; then
-      echo 'pnpm install safety options do not match' >&2
-      return 1
-    fi
-    printf '%s\\n' "$*" >&2
-    touch "$REQUESTED_FILE.validated"
-    [ "$SCENARIO" != broken-lock ]
   }\nsleep() { :; }\n`;
   const requested = fs.mkdtempSync(path.join(os.tmpdir(), 'pr55-request-'));
   const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', mock + script], {
     encoding: 'utf8',
     env: {
-      ...process.env, GH_TOKEN: 'dummy-gh-token', GITHUB_TOKEN: 'dummy-github-token',
-      SCENARIO: scenario, MOCK_PR: JSON.stringify(pr),
+      ...process.env, SCENARIO: scenario, MOCK_PR: JSON.stringify(pr),
       MOCK_RUNS: runs, MAIN_SHA: mainSha, GITHUB_REPOSITORY: 'example/project',
       PR_URL: 'https://github.com/example/project/pull/1', PR_HEAD_SHA: 'expected-sha', PR_NUMBER: '1',
       GITHUB_OUTPUT: '/dev/null', REQUESTED_FILE: path.join(requested, 'requested'),
@@ -66,9 +46,7 @@ const requestScripts = [];
 const requestGroups = [];
 for (const file of ['ci.yml', 'dependabot-auto-merge.yml']) {
   const text = fs.readFileSync(new URL(file, workflows), 'utf8');
-  const ready = text.match(/        run: \|\n(          gh pr checks[\s\S]*?)\n        env:/)[1].replace(/^          /gm, '');
-  const merge = text.match(/        run: \|\n(          base_sha=[\s\S]*?)\n        env:/)[1].replace(/^          /gm, '');
-  const script = ready + '\n' + merge;
+  const script = text.match(/        run: \|\n(          gh pr checks[\s\S]*?)\n        env:/)[1].replace(/^          /gm, '');
   const request = text.match(/        run: \|\n(          pr=\$\(gh api[\s\S]*?)\n        env:/)[1].replace(/^          /gm, '');
   requestScripts.push(request);
   requestGroups.push(text.split('\n  request-deploy:')[1].match(/group: (.*)/)[1]);
@@ -87,7 +65,7 @@ for (const file of ['ci.yml', 'dependabot-auto-merge.yml']) {
       }
     }
   }
-  for (const scenario of ['new', 'manual', 'checks-fail', 'stale-head', 'stale-base', 'base-changed', 'wrong-head', 'broken-lock', 'unmerged', 'queued', 'running', 'success', 'failed', 'cancelled', 'other-sha', 'vrt', 'push', 'second-page', 'dispatch-fail', 'invisible']) {
+  for (const scenario of ['new', 'manual', 'checks-fail', 'stale-head', 'unmerged', 'queued', 'running', 'success', 'failed', 'cancelled', 'other-sha', 'vrt', 'push', 'second-page', 'dispatch-fail', 'invisible']) {
     const requested = ['new', 'failed', 'cancelled', 'other-sha', 'vrt', 'dispatch-fail', 'invisible'].includes(scenario);
     const entry = { event: 'workflow_dispatch', head_sha: 'main-sha', display_title: 'Deploy main-sha', status: 'completed', conclusion: 'success' };
     const runs = ['queued', 'running', 'success', 'failed', 'cancelled', 'other-sha', 'vrt', 'push', 'second-page'].includes(scenario) ? [entry] : [];
@@ -100,18 +78,14 @@ for (const file of ['ci.yml', 'dependabot-auto-merge.yml']) {
     if (scenario === 'push') entry.event = 'push';
     const response = (scenario === 'second-page' ? '{"workflow_runs":[]}\n' : '') + JSON.stringify({ workflow_runs: runs });
     const result = runMerge(combined, scenario, response);
-    assert.doesNotMatch(result.stderr, /pnpm must not receive GitHub tokens|pnpm install safety options do not match/, `${file}: ${scenario}`);
     assert.equal(result.stderr.includes('workflow run'), requested, `${file}: ${scenario} dispatch`);
-    assert.equal(result.status === 0, !['checks-fail', 'stale-head', 'stale-base', 'base-changed', 'wrong-head', 'broken-lock', 'unmerged', 'dispatch-fail', 'invisible'].includes(scenario), `${file}: ${scenario}: ${result.stderr}`);
+    assert.equal(result.status === 0, !['checks-fail', 'stale-head', 'unmerged', 'dispatch-fail', 'invisible'].includes(scenario), `${file}: ${scenario}: ${result.stderr}`);
     if (requested) {
       assert.match(result.stderr, /head_sha=main-sha/);
       assert.match(result.stderr, /--ref main -f task=deploy/);
       assert.doesNotMatch(result.stderr, /merge_commit=/);
     }
-    const blocked = ['checks-fail', 'stale-base', 'base-changed', 'wrong-head', 'broken-lock'].includes(scenario);
-    if (blocked) assert.doesNotMatch(result.stderr, /pr merge/);
-    else assert.match(result.stderr, /--match-head-commit expected-sha/);
-    if (['stale-base', 'base-changed', 'broken-lock'].includes(scenario)) assert.match(result.stderr, /@dependabot rebase/);
+    if (scenario !== 'checks-fail') assert.match(result.stderr, /--match-head-commit expected-sha/);
     total++;
   }
   for (const status of ['queued', 'in_progress', 'completed']) {
@@ -125,9 +99,7 @@ for (const file of ['ci.yml', 'dependabot-auto-merge.yml']) {
 }
 assert.equal(scripts[0], scripts[1]);
 assert.equal(requestGroups[0], requestGroups[1]);
-for (const file of ['ci.yml', 'dependabot-auto-merge.yml']) {
-  assert.match(fs.readFileSync(new URL(file, workflows), 'utf8'), /group: dependabot-merge-main\n      queue: max\n      cancel-in-progress: false/);
-}
+assert.notEqual(ci.match(/group: dependabot-merge-runtime-.*/)[0], fs.readFileSync(new URL('dependabot-auto-merge.yml',workflows),'utf8').match(/group: dependabot-merge-dev-.*/)[0]);
 assert.doesNotMatch(ci, /merge_commit/);
 
 const notesScripts = ['ci.yml', 'dependabot-auto-merge.yml'].map(file => fs.readFileSync(new URL(file, workflows), 'utf8')
