@@ -56,11 +56,69 @@ function depsRiskEnv({ request = { number: 7, head_sha: DEPS_SHA }, triggerHeadS
   };
 }
 
+const GO_SUM_PATCH = `@@ -1,8 +1,8 @@
+ github.com/BurntSushi/toml v0.3.1/go.mod h1:xHWCNGjB5oqiDr8zfno3MHue2Ht5sIBksp03qcyfWMU=
+-github.com/bmatcuk/doublestar/v4 v4.10.4 h1:oTKkRmRuOsKMqFe1AQazd9gGBFNEpOmgKp/xzB97dnA=
+-github.com/bmatcuk/doublestar/v4 v4.10.4/go.mod h1:xBQ8jztBU6kakFMg+8WGxn0c6z1fTSPVIjEY1Wr7jzc=
++github.com/bmatcuk/doublestar/v4 v4.10.7 h1:zcFCzVP2tosKRCXLXISX2dQ9YWXAvB3u7bhc1CDLc64=
++github.com/bmatcuk/doublestar/v4 v4.10.7/go.mod h1:xBQ8jztBU6kakFMg+8WGxn0c6z1fTSPVIjEY1Wr7jzc=
+ github.com/cespare/xxhash/v2 v2.3.0 h1:UL815xU9SqsFlibzuggzjXhog7bL6oX9BbNZnL2UFvs=
+-github.com/zitadel/oidc/v3 v3.52.0 h1:UWIDloHmoi8wFM6oLW94OlxQmf/CYQU2tZxTQhxQWQU=
+-github.com/zitadel/oidc/v3 v3.52.0/go.mod h1:jLFGXtanUQnh7H6GTrmqbMTooFfkBM+Nt8yUveFbsGs=
++github.com/zitadel/oidc/v3 v3.53.2 h1:aEupf9luUW6p19GRRG6ZapKo7LBMvV3pFRF7C4OWZHE=
++github.com/zitadel/oidc/v3 v3.53.2/go.mod h1:689MuYsEUwLI8SWNTyfM/4aKOUNRROtZd9OW8YWfO8c=
++golang.org/x/sync v0.20.0/go.mod h1:9xrNwdLfx4jkKbNva9FpL6vEN7evnE43NNNJQ2LF3+0=`;
+
+const TERRAFORM_LOCK_PATCH = `@@ -2,22 +2,22 @@
+ # Manual edits may be lost in future updates.
+
+ provider "registry.terraform.io/hashicorp/google" {
+-  version     = "8.11.0"
++  version     = "8.12.0"
+   constraints = "~> 8.6"
+   hashes = [
+-    "h1:R1e8efd3fnpQeN17HzPLfvFAvBv4qTsQEVEEHDa+QXE=",
++    "h1:9d+FdGigXECjhHgs8RcW5JhsTTXVNga0X1Pd4O4QHjY=",
+   ]
+ }`;
+
 test('pnpm lockfile の差分からパッケージの版の変化を抜き出す', () => {
-  assert.deepEqual(depsRisk.summarizeLockPatch(LOCK_PATCH), [
+  assert.deepEqual(depsRisk.summarizeLockPatch('pnpm-lock.yaml', LOCK_PATCH), [
     '@asamuzakjp/css-color: 7.1.9 -> (削除)',
     'jsdom: 30.1.3 -> 31.0.0',
   ]);
+});
+
+test('go.sum の差分からモジュールの版の変化を抜き出し、/go.mod の行と重ねない', () => {
+  assert.deepEqual(depsRisk.summarizeLockPatch('go.sum', GO_SUM_PATCH), [
+    'github.com/bmatcuk/doublestar/v4: v4.10.4 -> v4.10.7',
+    'github.com/zitadel/oidc/v3: v3.52.0 -> v3.53.2',
+    'golang.org/x/sync: (なし) -> v0.20.0',
+  ]);
+});
+
+test('.terraform.lock.hcl の差分から、文脈行の provider 名と版の変化を抜き出す', () => {
+  assert.deepEqual(depsRisk.summarizeLockPatch('infra/.terraform.lock.hcl', TERRAFORM_LOCK_PATCH), [
+    'registry.terraform.io/hashicorp/google: 8.11.0 -> 8.12.0',
+  ]);
+});
+
+test('読み方を持たない lockfile は版の変化を抜き出さない', () => {
+  assert.deepEqual(depsRisk.summarizeLockPatch('package-lock.json', LOCK_PATCH), []);
+});
+
+test('Dockerfile と Terraform の定義は差分をそのまま、lockfile は版の変化を入力に含める', () => {
+  const summary = depsRisk.summarizeFiles([
+    { filename: 'Dockerfile', additions: 1, deletions: 1, patch: '-FROM golang:1.27.4-bookworm AS builder\n+FROM golang:1.27.5-bookworm AS builder' },
+    { filename: 'infra/versions.tf', additions: 1, deletions: 1, patch: '-      version = "~> 8.6"\n+      version = "~> 8.12"' },
+    { filename: 'infra/.terraform.lock.hcl', additions: 2, deletions: 2, patch: TERRAFORM_LOCK_PATCH },
+    { filename: 'go.sum', additions: 5, deletions: 4, patch: GO_SUM_PATCH },
+  ]);
+  assert.match(summary, /\+FROM golang:1\.27\.5-bookworm/);
+  assert.match(summary, /\+ {6}version = "~> 8\.12"/);
+  assert.match(summary, /registry\.terraform\.io\/hashicorp\/google: 8\.11\.0 -> 8\.12\.0/);
+  assert.match(summary, /github\.com\/zitadel\/oidc\/v3: v3\.52\.0 -> v3\.53\.2/);
+  assert.doesNotMatch(summary, /依存定義以外のファイル/);
 });
 
 test('依存更新 PR の判定は作成者とタイトルで決まる', () => {
