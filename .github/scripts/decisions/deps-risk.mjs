@@ -1,7 +1,7 @@
 import { answersByName, formatProbability, inlineCode, truncate, truncateInline, untrustedInput } from './lib.mjs';
 
 export const CHECK_NAME = 'decision/deps-risk';
-export const DEPENDENCY_AUTHORS = ['dependabot[bot]', 'devin-ai-integration[bot]'];
+export const DEPENDENCY_AUTHORS = ['renovate[bot]', 'devin-ai-integration[bot]'];
 const BODY_LIMIT = 100000;
 const MANIFEST_PATCH_LIMIT = 20000;
 const LOCK_PACKAGES_LIMIT = 200;
@@ -68,7 +68,7 @@ const LABELS = {
 
 export function isDependencyPr(pullRequest) {
   const author = pullRequest.user?.login;
-  if (author === 'dependabot[bot]') return true;
+  if (author === 'renovate[bot]') return true;
   if (author === 'devin-ai-integration[bot]') return /^(chore|build)\(deps(-dev)?\)/.test(pullRequest.title ?? '');
   return false;
 }

@@ -1,7 +1,7 @@
 name: PR Report
 
 # CI と Decisions の結果を PR のコメント 1 件にまとめる。
-# workflow_run は既定ブランチ側で動くので、Dependabot の PR でもコメントを書ける。
+# workflow_run は既定ブランチ側で動くので、token が読み取り専用になる fork の PR でもコメントを書ける。
 # PR 側のコードは checkout も実行もしない。報告スクリプトは既定ブランチから取る。
 on:
   workflow_run:

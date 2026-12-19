@@ -1,0 +1,49 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", ":semanticCommitTypeAll(chore)"],
+  "timezone": "Asia/Tokyo",
+  "minimumReleaseAge": "3 days",
+  "platformAutomerge": false,
+  "customManagers": [
+    {
+      "description": "Playwright のコンテナ画像は公開日時を持たず minimumReleaseAge で保留され続けるため、npm の版で追う",
+      "customType": "regex",
+      "managerFilePatterns": ["/^\\.github/workflows/ci\\.yml$/"],
+      "matchStrings": ["mcr\\.microsoft\\.com/playwright:v(?<currentValue>\\d+\\.\\d+\\.\\d+)-noble"],
+      "depNameTemplate": "@playwright/test",
+      "datasourceTemplate": "npm"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "browser は必須チェックではないため、platformAutomerge を切って全チェックの通過を Renovate に待たせる",
+      "matchUpdateTypes": ["minor", "patch"],
+      "automerge": true
+    },
+    {
+      "matchManagers": ["github-actions"],
+      "matchPackageNames": ["mcr.microsoft.com/playwright"],
+      "enabled": false
+    },
+    {
+      "matchPackageNames": ["@playwright/test"],
+      "groupName": "playwright"
+    },
+    {
+      "matchPackageNames": ["react", "react-dom", "@types/react", "@types/react-dom"],
+      "groupName": "react"
+    },
+    {
+      "matchPackageNames": ["@tanstack/react-query", "@tanstack/react-query-devtools"],
+      "groupName": "tanstack-query"
+    },
+    {
+      "matchPackageNames": ["@tanstack/react-router", "@tanstack/react-router-devtools", "@tanstack/router-plugin"],
+      "groupName": "tanstack-router"
+    },
+    {
+      "matchPackageNames": ["@mantine/**"],
+      "groupName": "mantine"
+    }
+  ]
+}
