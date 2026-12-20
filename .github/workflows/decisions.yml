@@ -5,8 +5,9 @@ name: Decisions
 # PR やレビューの本文はモデルへの入力としてだけ渡す。
 # deps-risk の判定は decisions-deps-risk.yml が workflow_run で行う。この workflow は判定対象の PR を artifact に残すだけにする。
 on:
+  # edited を足さない。1 件のレビューで run が重複して cancelled の check が残ると、Renovate が自動マージを保留する
   pull_request_review:
-    types: [submitted, edited]
+    types: [submitted]
   pull_request:
     types: [opened, synchronize, reopened, edited]
     branches: [main]
@@ -56,7 +57,6 @@ jobs:
     if: github.event_name == 'pull_request_review' && github.event.review.user.login == 'pullfrog[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    # pullfrog がレビューを 1 件投稿すると、この workflow が同時に 2 本起動する。
     # 同じレビューの判定は最後の 1 本だけ残し、別のレビューの判定は取り消さない
     concurrency:
       group: decisions-pullfrog-verdict-${{ github.event.pull_request.number }}-${{ github.event.review.id }}
