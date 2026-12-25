@@ -19,6 +19,7 @@ export function InvoiceCreateModal({ label, draftOnly = false, getInitialValues,
   const { canEdit } = useOrganization()
   const [opened, { close, open }] = useDisclosure()
   const [initialValues, setInitialValues] = useState<InvoiceFormValues>()
+  const [formKey, setFormKey] = useState(0)
   const [createError, setCreateError] = useState(false)
   const [pending, setPending] = useState(false)
   const createFormGeneration = useRef(0)
@@ -53,6 +54,8 @@ export function InvoiceCreateModal({ label, draftOnly = false, getInitialValues,
   const handleOpen = () => {
     createFormGeneration.current += 1
     setInitialValues(getInitialValues?.())
+    // 閉じるアニメーション中に開き直すと、フォームが前の入力のまま残るため
+    setFormKey((key) => key + 1)
     setCreateError(false)
     setPending(false)
     open()
@@ -76,6 +79,7 @@ export function InvoiceCreateModal({ label, draftOnly = false, getInitialValues,
           </Alert>
         ) : null}
         <InvoiceForm
+          key={formKey}
           initialValues={initialValues}
           isSubmitting={pending}
           onSubmit={handleCreate}

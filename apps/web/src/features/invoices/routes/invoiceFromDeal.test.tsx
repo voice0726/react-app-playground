@@ -124,6 +124,18 @@ describe('案件からの請求書の下書き', () => {
     expect(router.state.location.pathname).toBe('/deals/deal-002')
   })
 
+  it('閉じるアニメーションの途中で開き直しても、前の入力を残さない', async () => {
+    renderRoute('/deals/deal-002')
+
+    const dialog = await openDraftForm()
+    fireEvent.change(within(dialog).getByLabelText('請求書番号'), { target: { value: 'INV-OLD' } })
+    fireEvent.click(dialog.querySelector('header button') as HTMLButtonElement)
+    expect(screen.queryByDisplayValue('INV-OLD')).toBeTruthy()
+    const reopened = await openDraftForm()
+
+    expect((within(reopened).getByLabelText('請求書番号') as HTMLInputElement).value).toBe('')
+  })
+
   it('保存中に閉じたフォームの結果では画面を移らない', async () => {
     const { release, started } = holdCreateResponse()
     const router = renderRoute('/deals/deal-002')
