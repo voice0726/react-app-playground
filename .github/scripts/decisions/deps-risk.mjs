@@ -7,10 +7,50 @@ const MANIFEST_PATCH_LIMIT = 20000;
 const LOCK_PACKAGES_LIMIT = 200;
 const FILES_SUMMARY_LIMIT = 20;
 
-const MANIFEST = /(^|\/)(package\.json|go\.mod|pom\.xml|build\.gradle(\.kts)?|Cargo\.toml|pyproject\.toml)$|^\.github\/workflows\/[^/]+\.ya?ml$/;
-const LOCKFILE = /(^|\/)(pnpm-lock\.yaml|package-lock\.json|yarn\.lock|go\.sum|Cargo\.lock|uv\.lock|poetry\.lock|gradle\.lockfile)$/;
+const MANIFEST =
+  /(^|\/)(package\.json|go\.mod|pom\.xml|build\.gradle(\.kts)?|Cargo\.toml|pyproject\.toml|Dockerfile(\.[^/]+)?|[^/]+\.tf)$|^\.github\/workflows\/[^/]+\.ya?ml$/;
+const LOCKFILE =
+  /(^|\/)(pnpm-lock\.yaml|package-lock\.json|yarn\.lock|go\.sum|Cargo\.lock|uv\.lock|poetry\.lock|gradle\.lockfile|\.terraform\.lock\.hcl)$/;
 // pnpm-lock.yaml の packages 節のキー（例: `  '@scope/name@1.2.3':` / `  name@1.2.3:`）
 const PNPM_PACKAGE_KEY = /^([+-]) {2}'?((?:@[^@\s'/]+\/)?[^@\s'/]+)@([^\s'():]+)[^:]*'?:\s*$/;
+// go.sum の行（例: `+github.com/foo/bar v1.2.3 h1:...` / `+github.com/foo/bar v1.2.3/go.mod h1:...`）
+const GO_SUM_LINE = /^([+-])(\S+) (v[^\s/]+)(?:\/go\.mod)? h1:/;
+// .terraform.lock.hcl の provider ブロックの見出しと版。見出しは差分の文脈行として現れることが多い
+const TERRAFORM_PROVIDER = /^[ +-]provider "([^"]+)" \{\s*$/;
+const TERRAFORM_VERSION = /^([+-])\s+version\s*=\s*"([^"]+)"\s*$/;
+
+function pnpmChanges(patch, record) {
+  for (const line of patch.split('\n')) {
+    const match = PNPM_PACKAGE_KEY.exec(line);
+    if (match) record(match[1], match[2], match[3]);
+  }
+}
+
+function goSumChanges(patch, record) {
+  for (const line of patch.split('\n')) {
+    const match = GO_SUM_LINE.exec(line);
+    if (match) record(match[1], match[2], match[3]);
+  }
+}
+
+function terraformLockChanges(patch, record) {
+  let provider;
+  for (const line of patch.split('\n')) {
+    const header = TERRAFORM_PROVIDER.exec(line);
+    if (header) {
+      provider = header[1];
+      continue;
+    }
+    const version = TERRAFORM_VERSION.exec(line);
+    if (version && provider) record(version[1], provider, version[2]);
+  }
+}
+
+const LOCK_PARSERS = {
+  'pnpm-lock.yaml': pnpmChanges,
+  'go.sum': goSumChanges,
+  '.terraform.lock.hcl': terraformLockChanges,
+};
 
 const LEVELS = [
   { label: 'None', description: 'Only patch-level fixes or metadata changes. No documented behavior change.' },
@@ -87,16 +127,15 @@ export async function resolvePullRequest({ request, triggerHeadSha, baseRef, git
   return pull;
 }
 
-export function summarizeLockPatch(patch) {
+export function summarizeLockPatch(filename, patch) {
+  const parse = LOCK_PARSERS[filename.split('/').pop()];
+  if (!parse) return [];
   const changes = new Map();
-  for (const line of patch.split('\n')) {
-    const match = PNPM_PACKAGE_KEY.exec(line);
-    if (!match) continue;
-    const [, sign, name, version] = match;
+  parse(patch, (sign, name, version) => {
     const entry = changes.get(name) ?? { added: new Set(), removed: new Set() };
     (sign === '+' ? entry.added : entry.removed).add(version);
     changes.set(name, entry);
-  }
+  });
   const lines = [...changes.entries()]
     .filter(([, { added, removed }]) => [...added].join() !== [...removed].join())
     .map(([name, { added, removed }]) => `${name}: ${[...removed].join(', ') || '(なし)'} -> ${[...added].join(', ') || '(削除)'}`);
@@ -113,7 +152,7 @@ export function summarizeFiles(files) {
     if (MANIFEST.test(file.filename)) {
       parts.push(`## ${header}\n${file.patch ? truncate(file.patch, MANIFEST_PATCH_LIMIT) : '(差分が大きく GitHub が patch を返していません)'}`);
     } else if (LOCKFILE.test(file.filename)) {
-      const packages = file.patch ? summarizeLockPatch(file.patch) : [];
+      const packages = file.patch ? summarizeLockPatch(file.filename, file.patch) : [];
       const detail = file.patch
         ? packages.length ? packages.join('\n') : '(パッケージ版の変化を抽出できませんでした)'
         : '(差分が大きく GitHub が patch を返していません)';
