@@ -35,6 +35,23 @@ test('案件を作成し、顧客情報を表示して編集できる', async ({
   await expect(page.getByText('受注', { exact: true })).toBeVisible()
 })
 
+test('受注案件から請求書の下書きを作成できる', async ({ page }) => {
+  await page.goto('/deals/deal-002')
+
+  await page.getByRole('button', { name: '請求書の下書きを作成', exact: true }).click()
+  await expect(page.getByLabel('顧客 ID', { exact: true })).toHaveValue('customer-002')
+  await expect(page.getByLabel('金額', { exact: true })).toHaveValue('¥680,000')
+  await page.getByLabel('請求書番号', { exact: true }).fill('INV-E2E-DEAL')
+  await page.getByLabel('支払期日', { exact: true }).fill('2099/01/31')
+  await page.getByLabel('支払期日', { exact: true }).press('Tab')
+  await page.getByRole('button', { name: '保存', exact: true }).click()
+
+  await expect(page).toHaveURL(/\/invoices\/[^/]+$/)
+  await expect(page.getByRole('heading', { name: 'INV-E2E-DEAL', exact: true })).toBeVisible()
+  await expect(page.getByText('customer-002', { exact: true })).toBeVisible()
+  await expect(page.getByText('下書き', { exact: true })).toBeVisible()
+})
+
 test('請求書を作成し、送付・支払・キャンセルへ遷移できる', async ({ page }) => {
   await page.goto('/invoices')
 

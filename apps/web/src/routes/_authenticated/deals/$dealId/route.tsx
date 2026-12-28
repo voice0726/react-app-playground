@@ -1,7 +1,7 @@
 import { useOrganization } from '@/lib/organization'
 import { Alert, Anchor, Button, Card, Group, Loader, Modal, Stack, Text, Title } from '@mantine/core'
 import { useDisclosure } from '@mantine/hooks'
-import { Link, createFileRoute } from '@tanstack/react-router'
+import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
 import { format } from 'date-fns'
 import { useRef, useState } from 'react'
 
@@ -10,6 +10,7 @@ import { useDealWithCustomer } from '@/features/deals/api/queries'
 import { DealForm } from '@/features/deals/components/DealForm'
 import { DealStatusBadge } from '@/features/deals/components/DealStatusBadge'
 import type { DealFormValues } from '@/features/deals/schemas/deal.schema'
+import { InvoiceCreateModal } from '@/features/invoices/components/InvoiceCreateModal'
 
 const currencyFormatter = new Intl.NumberFormat('ja-JP', {
   style: 'currency',
@@ -26,6 +27,7 @@ export const Route = createFileRoute('/_authenticated/deals/$dealId')({
 function DealDetailRoute() {
   const { canEdit } = useOrganization()
   const { dealId } = Route.useParams()
+  const navigate = useNavigate()
   const [opened, { close: closeModal, open: openModal }] = useDisclosure()
   const [submitError, setSubmitError] = useState<string | null>(null)
   const modalSession = useRef(0)
@@ -76,7 +78,26 @@ function DealDetailRoute() {
           </Anchor>
           <Title order={2}>{deal.title}</Title>
         </Stack>
-        <Button disabled={!canEdit} onClick={open}>編集</Button>
+        <Group>
+          {deal.status === 'won' ? (
+            <InvoiceCreateModal
+              label="請求書の下書きを作成"
+              draftOnly
+              getInitialValues={() => ({
+                number: '',
+                customerId: deal.customerId,
+                amount: deal.amount,
+                issueDate: format(new Date(), 'yyyy-MM-dd'),
+                dueDate: '',
+                status: 'draft',
+              })}
+              onCreated={(invoice) => {
+                void navigate({ to: '/invoices/$invoiceId', params: { invoiceId: invoice.id } })
+              }}
+            />
+          ) : null}
+          <Button disabled={!canEdit} onClick={open}>編集</Button>
+        </Group>
       </Group>
 
       <Card withBorder radius="sm" padding="lg">

@@ -12,6 +12,7 @@ import { invoiceStatusLabels } from '@/features/invoices/types'
 type InvoiceFormProps = {
   initialValues?: InvoiceFormValues
   isSubmitting?: boolean
+  showStatus?: boolean
   onSubmit: (values: InvoiceFormValues) => void | Promise<void>
 }
 
@@ -30,7 +31,7 @@ function toDateInputValue(value: string): string | null {
   return value.length > 0 ? value : null
 }
 
-export function InvoiceForm({ initialValues, isSubmitting = false, onSubmit }: InvoiceFormProps) {
+export function InvoiceForm({ initialValues, isSubmitting = false, showStatus = true, onSubmit }: InvoiceFormProps) {
   const {
     control,
     formState: { errors },
@@ -98,28 +99,30 @@ export function InvoiceForm({ initialValues, isSubmitting = false, onSubmit }: I
             />
           )}
         />
-        <Controller
-          control={control}
-          name="status"
-          render={({ field }) => (
-            <Select
-              label="ステータス"
-              data={statusOptions}
-              error={errors.status?.message}
-              value={field.value}
-              onChange={(value) => {
-                if (
-                  value === 'draft' ||
-                  value === 'sent' ||
-                  value === 'paid' ||
-                  value === 'cancelled'
-                ) {
-                  field.onChange(value)
-                }
-              }}
-            />
-          )}
-        />
+        {showStatus ? (
+          <Controller
+            control={control}
+            name="status"
+            render={({ field }) => (
+              <Select
+                label="ステータス"
+                data={statusOptions}
+                error={errors.status?.message}
+                value={field.value}
+                onChange={(value) => {
+                  if (
+                    value === 'draft' ||
+                    value === 'sent' ||
+                    value === 'paid' ||
+                    value === 'cancelled'
+                  ) {
+                    field.onChange(value)
+                  }
+                }}
+              />
+            )}
+          />
+        ) : null}
         <Group justify="flex-end">
           <Button type="submit" loading={isSubmitting}>
             保存

@@ -1,16 +1,11 @@
 import { format } from 'date-fns'
-import { useOrganization } from '@/lib/organization'
-import { Alert, Button, Group, Card, Modal, SimpleGrid, Stack, Text, Title } from '@mantine/core'
-import { useDisclosure } from '@mantine/hooks'
+import { Alert, Button, Group, Card, SimpleGrid, Stack, Text, Title } from '@mantine/core'
 import { useIsMutating } from '@tanstack/react-query'
 import { Navigate, Outlet, createFileRoute, useRouterState } from '@tanstack/react-router'
-import { useRef, useState } from 'react'
-import { useCreateInvoice } from '@/features/invoices/api/mutations'
 import { invoiceKeys, useInvoicePage, useInvoiceSummary } from '@/features/invoices/api/queries'
-import { InvoiceForm } from '@/features/invoices/components/InvoiceForm'
+import { InvoiceCreateModal } from '@/features/invoices/components/InvoiceCreateModal'
 import { InvoiceTable } from '@/features/invoices/components/InvoiceTable'
 import { invoiceSearchSchema } from '@/features/invoices/schemas/search'
-import type { InvoiceFormValues } from '@/features/invoices/schemas/invoice.schema'
 import { failedToRefresh, outOfRangeLastPage, pageToShow, toListRequest, toPageParam } from '@/lib/pagination'
 
 export const Route = createFileRoute('/_authenticated/invoices')({
@@ -43,7 +38,7 @@ function InvoicesRoute() {
     <Stack gap="lg">
       <Group justify="space-between">
         <Title order={2}>請求書</Title>
-        <InvoiceCreateModal />
+        <InvoiceCreateModal label="新規請求書" />
       </Group>
 
       {summary.isError ? <Alert color="red">請求の集計を取得できませんでした。<Button onClick={() => { void summary.refetch() }}>再読み込み</Button></Alert> : null}
@@ -65,64 +60,5 @@ function InvoicesRoute() {
         isError={invoicesQuery.isError}
       />
     </Stack>
-  )
-}
-
-function InvoiceCreateModal() {
-  const { canEdit } = useOrganization()
-  const [opened, { close, open }] = useDisclosure()
-  const [createError, setCreateError] = useState(false)
-  const [pending, setPending] = useState(false)
-  const createFormGeneration = useRef(0)
-  const createInvoice = useCreateInvoice()
-
-  const handleCreate = async (values: InvoiceFormValues) => {
-    const generation = createFormGeneration.current
-    setCreateError(false)
-    setPending(true)
-    try {
-      await createInvoice.mutateAsync(values)
-      if (createFormGeneration.current === generation) {
-        close()
-      }
-    } catch {
-      if (createFormGeneration.current === generation) {
-        setCreateError(true)
-      }
-    } finally {
-      if (createFormGeneration.current === generation) {
-        setPending(false)
-      }
-    }
-  }
-
-  const handleClose = () => {
-    createFormGeneration.current += 1
-    close()
-    setPending(false)
-  }
-
-  return (
-    <>
-      <Button
-        disabled={!canEdit}
-        onClick={() => {
-          createFormGeneration.current += 1
-          setCreateError(false)
-          setPending(false)
-          open()
-        }}
-      >
-        新規請求書
-      </Button>
-      <Modal opened={canEdit && opened} onClose={handleClose} title="新規請求書">
-        {createError ? (
-          <Alert color="red" variant="light" mb="md">
-            請求書を作成できませんでした。もう一度お試しください。
-          </Alert>
-        ) : null}
-        <InvoiceForm isSubmitting={pending} onSubmit={handleCreate} />
-      </Modal>
-    </>
   )
 }
