@@ -13,9 +13,9 @@ concurrency:
 jobs:
   react-doctor:
     if: >-
-      github.actor != 'renovate[bot]'
+      github.actor != 'voice0726-renovate[bot]'
       && (github.event_name != 'pull_request'
-          || github.event.pull_request.user.login != 'renovate[bot]')
+          || github.event.pull_request.user.login != 'voice0726-renovate[bot]')
     runs-on: ubuntu-latest
     permissions:
       contents: read
