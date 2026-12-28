@@ -42,7 +42,7 @@ function mockFetch(handlers) {
 
 const predicate = (name, probability) => ({ type: 'predicate', name, probability });
 const baseEnv = { GITHUB_TOKEN: 'gh-token', GITHUB_REPOSITORY: 'owner/repo' };
-const pullRequest = { number: 7, head: { sha: 'head-sha' }, title: 'chore(deps): bump jsdom', body: 'Release notes', user: { login: 'renovate[bot]' } };
+const pullRequest = { number: 7, head: { sha: 'head-sha' }, title: 'chore(deps): bump jsdom', body: 'Release notes', user: { login: 'voice0726-renovate[bot]' } };
 const DEPS_SHA = 'a'.repeat(40);
 const depsPull = { ...pullRequest, head: { sha: DEPS_SHA }, base: { ref: 'main' } };
 
@@ -64,7 +64,8 @@ test('pnpm lockfile の差分からパッケージの版の変化を抜き出す
 });
 
 test('依存更新 PR の判定は作成者とタイトルで決まる', () => {
-  assert.equal(depsRisk.isDependencyPr({ user: { login: 'renovate[bot]' }, title: 'anything' }), true);
+  assert.equal(depsRisk.isDependencyPr({ user: { login: 'voice0726-renovate[bot]' }, title: 'anything' }), true);
+  assert.equal(depsRisk.isDependencyPr({ user: { login: 'renovate[bot]' }, title: 'chore(deps): x' }), false);
   assert.equal(depsRisk.isDependencyPr({ user: { login: 'devin-ai-integration[bot]' }, title: 'chore(deps): jsdom を上げる' }), true);
   assert.equal(depsRisk.isDependencyPr({ user: { login: 'devin-ai-integration[bot]' }, title: 'fix: 日付ピッカー' }), false);
   assert.equal(depsRisk.isDependencyPr({ user: { login: 'voice0726' }, title: 'chore(deps): x' }), false);
