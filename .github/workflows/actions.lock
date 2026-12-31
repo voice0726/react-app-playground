@@ -17,7 +17,7 @@ workflows:
         - 'actions/checkout@v7.0.1'
     '.github/workflows/pullfrog.yml':
         - 'actions/checkout@v7.0.1'
-        - 'pullfrog/pullfrog@v0.1.207'
+        - 'pullfrog/pullfrog@v0.1.210'
     '.github/workflows/react-doctor.yml':
         - 'actions/checkout@v7.0.1'
         - 'millionco/react-doctor@v2.4.0'
@@ -74,9 +74,9 @@ dependencies:
         commit: 'sha1-73e46992e05b19abd31f2f3c20e0e7370d762115'
         owner_id: 21320719
         repo_id: 262289747
-    'pullfrog/pullfrog@v0.1.207':
-        ref: 'v0.1.207'
-        commit: 'sha1-a1ace03557303474d30e000ea935257c1af367c3'
+    'pullfrog/pullfrog@v0.1.210':
+        ref: 'v0.1.210'
+        commit: 'sha1-11e08f7ac34d3a6357c718a50229bea83e32587a'
         owner_id: 223181266
         repo_id: 1032749534
     'renovatebot/github-action@v48.0.4':
